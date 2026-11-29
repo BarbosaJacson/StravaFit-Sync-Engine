@@ -214,6 +214,36 @@ if (selectGoalCategoryEl) {
         atualizarRecomendacaoPorCategoria(event.target.value);
     });
 }
+const btnSolicitarPlano = document.getElementById("btn-solicitar-plano");
+const statusPlanoSemanal = document.getElementById("status-plano-semanal");
+
+if (btnSolicitarPlano && statusPlanoSemanal) {
+  btnSolicitarPlano.addEventListener("click", async () => {
+    btnSolicitarPlano.disabled = true;
+    statusPlanoSemanal.textContent = "Verificando janela e solicitando programação semanal...";
+    if (typeof mostrarCarregamento === "function") {
+      mostrarCarregamento("Gerando programação semanal...");
+    }
+
+    try {
+      const resp = await fetch("/api/weekly-plan/request", {
+        method: "POST",
+        credentials: "same-origin"
+      });
+      const data = await resp.json().catch(() => ({}));
+      statusPlanoSemanal.textContent = data.message || (resp.ok
+        ? "Programação semanal solicitada com sucesso."
+        : "Não foi possível gerar a programação semanal.");
+    } catch (err) {
+      statusPlanoSemanal.textContent = "Erro ao solicitar programação semanal: " + err.message;
+    } finally {
+      btnSolicitarPlano.disabled = false;
+      if (typeof esconderCarregamento === "function") {
+        esconderCarregamento();
+      }
+    }
+  });
+}
 
 carregarObjetivoAtivo();
 

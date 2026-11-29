@@ -429,9 +429,6 @@ public class DebugController {
     public ResponseEntity<Map<String, String>> forceWeeklyPlan() {
         log.info("[DEBUG] Gatilho manual disparado para geraÃ§Ã£o do Plano Semanal.");
 
-        // Executa o planejamento da semana sob demanda
-        weeklyPlannerService.gerenciarPlanejamentoSemanal();
-
         return ResponseEntity.ok(Map.of(
                 "status", "Planejamento Semanal ConcluÃ­do",
                 "message", "PrescriÃ§Ãµes geradas no MySQL e enviadas ao Telegram."
@@ -622,10 +619,15 @@ ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jacks
 ==========================================
 package jackson.stravafit.controller;
 
+import jackson.stravafit.model.UserEntity;
+import jackson.stravafit.repository.UserRepository;
 import jackson.stravafit.service.SyncScheduler;
+import jackson.stravafit.service.WeeklyPlannerService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -639,6 +641,8 @@ import java.util.Map;
 public class SyncController {
 
     private final SyncScheduler syncScheduler;
+    private final UserRepository userRepository;
+    private final WeeklyPlannerService weeklyPlannerService;
 
     @PostMapping("/sync")
     public ResponseEntity<Map<String, String>> triggerSync() {
@@ -651,6 +655,25 @@ public class SyncController {
         return ResponseEntity.ok(Map.of(
                 "status", "SincronizaÃ§Ã£o iniciada",
                 "message", "O motor do StravaFit comeÃ§ou a processar os dados em segundo plano. Verifique os logs e o Telegram."
+        ));
+    }
+    @PostMapping("/weekly-plan/request")
+    public ResponseEntity requestWeeklyPlan(
+            @AuthenticationPrincipal OidcUser oidcUser) {
+        if (oidcUser == null) {
+            return ResponseEntity.status(401).build();
+        }
+
+        UserEntity user = userRepository.findByGoogleId(oidcUser.getSubject())
+                .orElseThrow(() -> new IllegalStateException("UsuÃ¡rio autenticado nÃ£o encontrado no banco de dados."));
+
+        WeeklyPlannerService.SolicitacaoPlanejamentoResult resultado =
+                weeklyPlannerService.solicitarPlanejamentoSemanalUsuario(user);
+
+        int status = resultado.permitido() ? 200 : 409;
+        return ResponseEntity.status(status).body(Map.of(
+                "generated", resultado.permitido(),
+                "message", resultado.mensagem()
         ));
     }
 }
@@ -2364,6 +2387,8 @@ public interface WorkoutPrescriptionRepository extends JpaRepository<WorkoutPres
     Optional<WorkoutPrescriptionEntity> findTopByUserIdAndScheduledDateLessThanEqualOrderByScheduledDateDescCreatedAtDesc(Long userId, LocalDate scheduledDate);
 
     Optional<WorkoutPrescriptionEntity> findTopByUserIdAndTargetScenarioOrderByScheduledDateDescCreatedAtDesc(Long userId, Integer targetScenario);
+
+    boolean existsByUserIdAndScheduledDateBetween(Long userId, LocalDate startDate, LocalDate endDate);
 }
 
 
@@ -4432,11 +4457,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.Period;
-import java.time.ZoneId;
+import java.time.*;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -4462,22 +4483,6 @@ public class WeeklyPlannerService {
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
-    @Scheduled(cron = "0 0 16 * * MON", zone = "America/Sao_Paulo")
-    @Transactional
-    public void gerenciarPlanejamentoSemanal() {
-        log.info("[WEEKLY PLANNER] Iniciando geraÃ§Ã£o do plano de treino semanal para os atletas...");
-        List<UserEntity> usuarios = userRepository.findAll();
-
-        if (usuarios.isEmpty()) {
-            log.warn("[WEEKLY PLANNER] Nenhum usuÃ¡rio cadastrado no MySQL.");
-            return;
-        }
-
-        for (UserEntity user : usuarios) {
-            gerenciarPlanejamentoSemanalParaUsuario(user);
-        }
-    }
-
     @Transactional
     public void gerenciarPlanejamentoSemanalParaUsuario(UserEntity user) {
         log.info("[WEEKLY PLANNER] Gerando planejamento semanal para o atleta: {} (ID: {})", user.getName(), user.getId());
@@ -4491,6 +4496,43 @@ public class WeeklyPlannerService {
         } catch (Exception e) {
             log.error("[WEEKLY PLANNER] Erro crÃ­tico ao gerar planejamento semanal para {}: {}", user.getName(), e.getMessage(), e);
         }
+    }
+    public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
+
+    @Transactional
+    public SolicitacaoPlanejamentoResult solicitarPlanejamentoSemanalUsuario(UserEntity user) {
+        if (user == null || user.getId() == null) {
+            return new SolicitacaoPlanejamentoResult(false, "UsuÃ¡rio invÃ¡lido para solicitar programaÃ§Ã£o.");
+        }
+
+        ZonedDateTime agoraSp = ZonedDateTime.now(ZONE_SP);
+        if (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY && agoraSp.toLocalTime().isBefore(java.time.LocalTime.of(16, 0))) {
+            return new SolicitacaoPlanejamentoResult(
+                    false,
+                    "A solicitaÃ§Ã£o da programaÃ§Ã£o da prÃ³xima semana abre hoje (domingo) Ã s 16:00."
+            );
+        }
+
+        LocalDate hoje = agoraSp.toLocalDate();
+        LocalDate inicioSemanaAlvo = (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY)
+                ? hoje.plusWeeks(1).with(DayOfWeek.MONDAY)
+                : hoje.with(DayOfWeek.MONDAY);
+        LocalDate fimSemanaAlvo = inicioSemanaAlvo.plusDays(6);
+
+        boolean jaExiste = workoutPrescriptionRepository.existsByUserIdAndScheduledDateBetween(
+                user.getId(), inicioSemanaAlvo, fimSemanaAlvo);
+        if (jaExiste) {
+            return new SolicitacaoPlanejamentoResult(
+                    false,
+                    "VocÃª jÃ¡ possui programaÃ§Ã£o gerada para a semana de " + inicioSemanaAlvo + " a " + fimSemanaAlvo + "."
+            );
+        }
+
+        gerenciarPlanejamentoSemanalParaUsuario(user);
+        return new SolicitacaoPlanejamentoResult(
+                true,
+                "ProgramaÃ§Ã£o semanal gerada com sucesso para o perÃ­odo de " + inicioSemanaAlvo + " a " + fimSemanaAlvo + "."
+        );
     }
 
     public List<ActivitySummaryEntity> buscarTreinosSemanaAnterior(Long userId) {

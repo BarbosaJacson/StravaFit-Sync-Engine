@@ -20,4 +20,6 @@ public interface WorkoutPrescriptionRepository extends JpaRepository<WorkoutPres
     Optional<WorkoutPrescriptionEntity> findTopByUserIdAndScheduledDateLessThanEqualOrderByScheduledDateDescCreatedAtDesc(Long userId, LocalDate scheduledDate);
 
     Optional<WorkoutPrescriptionEntity> findTopByUserIdAndTargetScenarioOrderByScheduledDateDescCreatedAtDesc(Long userId, Integer targetScenario);
+
+    boolean existsByUserIdAndScheduledDateBetween(Long userId, LocalDate startDate, LocalDate endDate);
 }

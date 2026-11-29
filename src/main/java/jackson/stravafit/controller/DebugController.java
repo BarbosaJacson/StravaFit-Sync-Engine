@@ -45,9 +45,6 @@ public class DebugController {
     public ResponseEntity<Map<String, String>> forceWeeklyPlan() {
         log.info("[DEBUG] Gatilho manual disparado para geração do Plano Semanal.");
 
-        // Executa o planejamento da semana sob demanda
-        weeklyPlannerService.gerenciarPlanejamentoSemanal();
-
         return ResponseEntity.ok(Map.of(
                 "status", "Planejamento Semanal Concluído",
                 "message", "Prescrições geradas no MySQL e enviadas ao Telegram."

@@ -16,11 +16,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.Period;
-import java.time.ZoneId;
+import java.time.*;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -46,22 +42,6 @@ public class WeeklyPlannerService {
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
-    @Scheduled(cron = "0 0 16 * * MON", zone = "America/Sao_Paulo")
-    @Transactional
-    public void gerenciarPlanejamentoSemanal() {
-        log.info("[WEEKLY PLANNER] Iniciando geração do plano de treino semanal para os atletas...");
-        List<UserEntity> usuarios = userRepository.findAll();
-
-        if (usuarios.isEmpty()) {
-            log.warn("[WEEKLY PLANNER] Nenhum usuário cadastrado no MySQL.");
-            return;
-        }
-
-        for (UserEntity user : usuarios) {
-            gerenciarPlanejamentoSemanalParaUsuario(user);
-        }
-    }
-
     @Transactional
     public void gerenciarPlanejamentoSemanalParaUsuario(UserEntity user) {
         log.info("[WEEKLY PLANNER] Gerando planejamento semanal para o atleta: {} (ID: {})", user.getName(), user.getId());
@@ -76,12 +56,52 @@ public class WeeklyPlannerService {
             log.error("[WEEKLY PLANNER] Erro crítico ao gerar planejamento semanal para {}: {}", user.getName(), e.getMessage(), e);
         }
     }
+    public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
+
+    @Transactional
+    public SolicitacaoPlanejamentoResult solicitarPlanejamentoSemanalUsuario(UserEntity user) {
+        if (user == null || user.getId() == null) {
+            return new SolicitacaoPlanejamentoResult(false, "Usuário inválido para solicitar programação.");
+        }
+
+        ZonedDateTime agoraSp = ZonedDateTime.now(ZONE_SP);
+        if (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY && agoraSp.toLocalTime().isBefore(java.time.LocalTime.of(16, 0))) {
+            return new SolicitacaoPlanejamentoResult(
+                    false,
+                    "A solicitação da programação da próxima semana abre hoje (domingo) às 16:00."
+            );
+        }
+
+        LocalDate hoje = agoraSp.toLocalDate();
+        LocalDate inicioSemanaAlvo = (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY)
+                ? hoje.plusWeeks(1).with(DayOfWeek.MONDAY)
+                : hoje.with(DayOfWeek.MONDAY);
+        LocalDate fimSemanaAlvo = inicioSemanaAlvo.plusDays(6);
+
+        boolean jaExiste = workoutPrescriptionRepository.existsByUserIdAndScheduledDateBetween(
+                user.getId(), inicioSemanaAlvo, fimSemanaAlvo);
+        if (jaExiste) {
+            return new SolicitacaoPlanejamentoResult(
+                    false,
+                    "Você já possui programação gerada para a semana de " + inicioSemanaAlvo + " a " + fimSemanaAlvo + "."
+            );
+        }
+
+        gerenciarPlanejamentoSemanalParaUsuario(user);
+        return new SolicitacaoPlanejamentoResult(
+                true,
+                "Programação semanal gerada com sucesso para o período de " + inicioSemanaAlvo + " a " + fimSemanaAlvo + "."
+        );
+    }
 
     public List<ActivitySummaryEntity> buscarTreinosSemanaAnterior(Long userId) {
         LocalDate hoje = LocalDate.now(ZONE_SP);
 
         LocalDateTime inicioSemana = hoje.with(DayOfWeek.MONDAY).atStartOfDay();
-        LocalDateTime fimSemana = hoje.atTime(23, 59, 59);
+        LocalDateTime fimSemana = (hoje.getDayOfWeek() == DayOfWeek.SUNDAY)
+                ? hoje.atTime(15, 59, 59)
+                : hoje.atTime(23, 59, 59);
+
 
         log.info("[WEEKLY PLANNER] Buscando treinos da semana entre {} e {} para userId={}", inicioSemana, fimSemana, userId);
 
@@ -139,6 +159,10 @@ public class WeeklyPlannerService {
 
     public String gerarPrescricaoSemanalIA(UserEntity user, List<ActivitySummaryEntity> treinosAnteriores) {
         LocalDate hoje = LocalDate.now(ZONE_SP);
+        LocalDate inicioSemanaAlvo = (hoje.getDayOfWeek() == DayOfWeek.SUNDAY)
+                ? hoje.plusDays(1)
+                : hoje.with(DayOfWeek.MONDAY);
+
         List<DayOfWeek> diasConfigurados = resolverDiasDeTreino(user.getTrainingDays());
         Integer frequenciaSemanal = user.getWeeklyFrequency();
         if (frequenciaSemanal != null && frequenciaSemanal > 0 && diasConfigurados.size() > frequenciaSemanal) {
@@ -273,7 +297,7 @@ public class WeeklyPlannerService {
         sb.append("--- DIRETRIZES DE CENÁRIO E NÍVEIS OBRIGATÓRIOS DO SISTEMA ---\n");
         for (int i = 0; i < diasConfigurados.size(); i++) {
             DayOfWeek dia = diasConfigurados.get(i);
-            LocalDate dataDia = hoje.with(java.time.temporal.TemporalAdjusters.nextOrSame(dia));
+            LocalDate dataDia = inicioSemanaAlvo.with(dia);
             int cenarioDia = (i % 2 == 1) ? 2 : 1;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
