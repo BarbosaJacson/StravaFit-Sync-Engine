@@ -436,6 +436,10 @@ public class WeeklyPlannerService {
             prescription.setTargetLevel(level);
             prescription.setRawGeminiResponse(block);
 
+            if (prescription.getActivityId() == null) {
+                prescription.setActivityId(0L);
+            }
+
             workoutPrescriptionRepository.save(prescription);
             log.info("[WEEKLY PLANNER] Prescrição salva no MySQL para a data: {}", scheduledDate);
 

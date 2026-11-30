@@ -33,7 +33,8 @@ public class ActivityService {
                 .filter(activity -> Boolean.TRUE.equals(activity.getHasHeartRate()))
                 .filter(activity -> {
                     String type = activity.getSportType();
-                    return "Run".equalsIgnoreCase(type) || "Walk".equalsIgnoreCase(type);
+                    return "Run".equalsIgnoreCase(type) || "Walk".equalsIgnoreCase(type)
+                            || "TrailRun".equalsIgnoreCase(type);
                 })
                 .filter(activity -> activity.getAverageHeartRate() != null && activity.getAverageHeartRate() > 0)
                 .toList();

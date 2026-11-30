@@ -2389,6 +2389,7 @@ public interface WorkoutPrescriptionRepository extends JpaRepository<WorkoutPres
     Optional<WorkoutPrescriptionEntity> findTopByUserIdAndTargetScenarioOrderByScheduledDateDescCreatedAtDesc(Long userId, Integer targetScenario);
 
     boolean existsByUserIdAndScheduledDateBetween(Long userId, LocalDate startDate, LocalDate endDate);
+
 }
 
 
@@ -2849,6 +2850,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 
+
 @Slf4j
 @Service
 public class InsightService {
@@ -2864,6 +2866,7 @@ public class InsightService {
     private final OpenMeteoService openMeteoService;
     private final UserGoalRepository userGoalRepository;
     private final UserGoalService userGoalService;
+
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
     private static final DateTimeFormatter BRAZIL_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
@@ -2958,6 +2961,9 @@ public class InsightService {
                         user.getId(), activityDate.toLocalDate());
         Optional<UserGoalEntity> objetivoAtivoOpt = userGoalRepository
                 .findFirstByUserIdAndActiveTrueOrderByCreatedAtDesc(user.getId());
+        GoalCategory activeGoalCategory = objetivoAtivoOpt
+                .map(UserGoalEntity::getCategory)
+                .orElse(GoalCategory.ROUTINE_CONSISTENCY);
         String styleContextMongo = userGoalService.getActiveStyleContext(user);
 
 
@@ -3720,23 +3726,25 @@ ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jacks
 package jackson.stravafit.service;
 
 import jackson.stravafit.model.Gender;
+import jackson.stravafit.model.GoalCategory;
 import org.springframework.beans.factory.annotation.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.bson.Document;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Service;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
-
+import org.springframework.data.mongodb.core.query.Query;
 
 @Slf4j
 @Service
 public class KnowledgeService {
 
     private final MongoTemplate mongoTemplate;
-    private final Map<Gender, String> contextCache = new ConcurrentHashMap<>();
+    private final Map<String, String> contextCache = new ConcurrentHashMap<>();
     private final String baseCollectionName;
 
     public KnowledgeService(
@@ -3748,16 +3756,14 @@ public class KnowledgeService {
 
     public String getScientificContext(Gender gender) {
         try {
-            // 1. DefiniÃ§Ã£o do gÃªnero ativo com fallback seguro para MALE
             Gender activeGender = (gender != null) ? gender : Gender.MALE;
+            String cacheKey = activeGender.name();
 
-            // 2. CACHE FIRST: Se jÃ¡ existir na memÃ³ria, retorna imediatamente sem ir ao Mongo
-            if (contextCache.containsKey(activeGender)) {
+            if (contextCache.containsKey(cacheKey)) {
                 log.info("[CACHE] Retornando contexto cientÃ­fico em memÃ³ria para o gÃªnero: {}", activeGender);
-                return contextCache.get(activeGender);
+                return contextCache.get(cacheKey);
             }
 
-            // 3. Define dinamicamente o nome da coleÃ§Ã£o usando a variÃ¡vel activeGender
             String suffix = (activeGender == Gender.FEMALE) ? "_female" : "_male";
             String collectionName = baseCollectionName + suffix;
             log.info("[MONGO] Buscando documentos de inteligÃªncia na coleÃ§Ã£o '{}'...", collectionName);
@@ -3769,7 +3775,6 @@ public class KnowledgeService {
                 return null;
             }
 
-            // 4. Monta a base unificada de JSONs
             StringBuilder sb = new StringBuilder();
             sb.append("--- BASE DE CONHECIMENTO COMPLETA DO MONGODB (COLEÃ‡ÃƒO: ")
                     .append(collectionName.toUpperCase())
@@ -3782,8 +3787,7 @@ public class KnowledgeService {
             sb.append(jsonUnificado).append("\n\n");
             String finalContext = sb.toString();
 
-            // 5. Salva no Cache para as prÃ³ximas chamadas
-            contextCache.put(activeGender, finalContext);
+            contextCache.put(cacheKey, finalContext);
             log.info("[CACHE] Contexto para '{}' salvo no cache com sucesso ({} documentos).", activeGender, documentos.size());
 
             return finalContext;
@@ -3793,7 +3797,6 @@ public class KnowledgeService {
             return null;
         }
     }
-
     public void clearCache() {
         log.info("[CACHE] Limpando o cache de conhecimento cientÃ­fico em memÃ³ria.");
         contextCache.clear();
@@ -4539,7 +4542,10 @@ public class WeeklyPlannerService {
         LocalDate hoje = LocalDate.now(ZONE_SP);
 
         LocalDateTime inicioSemana = hoje.with(DayOfWeek.MONDAY).atStartOfDay();
-        LocalDateTime fimSemana = hoje.atTime(23, 59, 59);
+        LocalDateTime fimSemana = (hoje.getDayOfWeek() == DayOfWeek.SUNDAY)
+                ? hoje.atTime(15, 59, 59)
+                : hoje.atTime(23, 59, 59);
+
 
         log.info("[WEEKLY PLANNER] Buscando treinos da semana entre {} e {} para userId={}", inicioSemana, fimSemana, userId);
 
@@ -4597,6 +4603,10 @@ public class WeeklyPlannerService {
 
     public String gerarPrescricaoSemanalIA(UserEntity user, List<ActivitySummaryEntity> treinosAnteriores) {
         LocalDate hoje = LocalDate.now(ZONE_SP);
+        LocalDate inicioSemanaAlvo = (hoje.getDayOfWeek() == DayOfWeek.SUNDAY)
+                ? hoje.plusDays(1)
+                : hoje.with(DayOfWeek.MONDAY);
+
         List<DayOfWeek> diasConfigurados = resolverDiasDeTreino(user.getTrainingDays());
         Integer frequenciaSemanal = user.getWeeklyFrequency();
         if (frequenciaSemanal != null && frequenciaSemanal > 0 && diasConfigurados.size() > frequenciaSemanal) {
@@ -4731,7 +4741,7 @@ public class WeeklyPlannerService {
         sb.append("--- DIRETRIZES DE CENÃRIO E NÃVEIS OBRIGATÃ“RIOS DO SISTEMA ---\n");
         for (int i = 0; i < diasConfigurados.size(); i++) {
             DayOfWeek dia = diasConfigurados.get(i);
-            LocalDate dataDia = hoje.with(java.time.temporal.TemporalAdjusters.nextOrSame(dia));
+            LocalDate dataDia = inicioSemanaAlvo.with(dia);
             int cenarioDia = (i % 2 == 1) ? 2 : 1;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
@@ -4869,6 +4879,10 @@ public class WeeklyPlannerService {
             prescription.setTargetScenario(scenario);
             prescription.setTargetLevel(level);
             prescription.setRawGeminiResponse(block);
+
+            if (prescription.getActivityId() == null) {
+                prescription.setActivityId(0L);
+            }
 
             workoutPrescriptionRepository.save(prescription);
             log.info("[WEEKLY PLANNER] PrescriÃ§Ã£o salva no MySQL para a data: {}", scheduledDate);

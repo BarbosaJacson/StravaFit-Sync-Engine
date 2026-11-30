@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 
+
 @Slf4j
 @Service
 public class InsightService {
@@ -45,6 +46,7 @@ public class InsightService {
     private final OpenMeteoService openMeteoService;
     private final UserGoalRepository userGoalRepository;
     private final UserGoalService userGoalService;
+
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
     private static final DateTimeFormatter BRAZIL_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
@@ -139,6 +141,9 @@ public class InsightService {
                         user.getId(), activityDate.toLocalDate());
         Optional<UserGoalEntity> objetivoAtivoOpt = userGoalRepository
                 .findFirstByUserIdAndActiveTrueOrderByCreatedAtDesc(user.getId());
+        GoalCategory activeGoalCategory = objetivoAtivoOpt
+                .map(UserGoalEntity::getCategory)
+                .orElse(GoalCategory.ROUTINE_CONSISTENCY);
         String styleContextMongo = userGoalService.getActiveStyleContext(user);
 
 

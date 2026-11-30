@@ -176,12 +176,18 @@ public class SyncScheduler {
 
     private void enviarLembreteUltimoInsight(UserEntity user) {
         activityRepository.findTopByUserIdOrderByStartDateDesc(user.getId()).ifPresentOrElse(activity -> {
-            if (isValidInsight(activity.getGeminiInsight())) {
+            String type = activity.getSportType();
+            boolean modalidadePermitida = "Run".equalsIgnoreCase(type)
+                    || "Walk".equalsIgnoreCase(type)
+                    || "TrailRun".equalsIgnoreCase(type);
+
+            if (modalidadePermitida && isValidInsight(activity.getGeminiInsight())) {
                 String lembrete = "RELEMBRANDO ÚLTIMO TREINO: " + activity.getName() + "\n\n" + activity.getGeminiInsight();
                 telegramClient.sendMessage(lembrete);
                 log.info("   [TELEGRAM] Fallback executado para {}: Último insight reenviado.", user.getName());
             } else {
-                log.info("   [FALLBACK] A última atividade de {} não possui um insight válido para reenvio.", user.getName());
+                log.info("   [FALLBACK] Última atividade de {} (tipo: {}) não elegível para reenvio de insight.",
+                        user.getName(), type);
             }
         }, () -> log.warn("   [FALLBACK] Nenhum treino encontrado no banco para {}.", user.getName()));
     }
