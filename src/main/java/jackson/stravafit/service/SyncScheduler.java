@@ -19,7 +19,7 @@ import org.springframework.web.client.HttpClientErrorException;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -35,10 +35,12 @@ public class SyncScheduler {
     private final TelegramClient telegramClient;
     private final ActivityRepository activityRepository;
     private final UserRepository userRepository;
-    private final WeeklyPlannerService weeklyPlannerService;
+
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
+
     @Value("${strava.auto-start:false}")
     private boolean autoStart;
+
     @EventListener(ApplicationReadyEvent.class)
     public void autoExecutarNoStartup() {
         if (autoStart) {
@@ -82,12 +84,20 @@ public class SyncScheduler {
                     activityService.getActivitiesWithHeartRate(user.getStravaAccessToken(), 1);
 
             if (response.activities().isEmpty()) {
-                log.warn("   [STRAVA] Nenhuma atividade compatível encontrada para {}.", user.getName());
-                enviarLembreteUltimoInsight(user);
+                log.info("   [STRAVA] Nenhuma atividade compatível encontrada para {}. Encerrando execução.", user.getName());
                 return;
             }
 
-            List<StravaActivity> atividadesOrdenadas = response.activities().stream()
+            List<StravaActivity> atividadesElegiveis = response.activities().stream()
+                    .filter(act -> isModalidadePermitida(act.getSportType()))
+                    .toList();
+
+            if (atividadesElegiveis.isEmpty()) {
+                log.info("   [STRAVA] Atividade fora das modalidades permitidas (Run/Walk/TrailRun) para {}. Interrompendo fluxo.", user.getName());
+                return;
+            }
+
+            List<StravaActivity> atividadesOrdenadas = atividadesElegiveis.stream()
                     .sorted(Comparator.comparing(
                             act -> parseDate(act.getStartDateLocal()),
                             Comparator.nullsLast(Comparator.reverseOrder())
@@ -96,13 +106,15 @@ public class SyncScheduler {
 
             Optional<StravaActivity> treinoPendente = atividadesOrdenadas.stream()
                     .filter(activity -> {
+                        if (!isActivityRecent(activity.getStartDateLocal(), 30)) {
+                            return false;
+                        }
                         Optional<ActivityEntity> entityOpt = activityRepository.findById(activity.getId());
                         if (entityOpt.isEmpty()) {
                             return true;
                         }
                         ActivityEntity entity = entityOpt.get();
-                        boolean recente = isActivityRecent(activity.getStartDateLocal(), 7);
-                        return recente && !isValidInsight(entity.getGeminiInsight());
+                        return !isValidInsight(entity.getGeminiInsight());
                     })
                     .findFirst();
 
@@ -111,7 +123,7 @@ public class SyncScheduler {
                 log.info("-> NOVO TREINO DETECTADO PARA ANÁLISE: {} (ID: {}) | Atleta: {}", activity.getName(), activity.getId(), user.getName());
                 processarEEnviar(user, activity);
             } else {
-                log.info("-> Nenhum treino novo pendente para {}. Verificando último insight...", user.getName());
+                log.info("-> Nenhum treino novo pendente para {}. Verificando último insight elegível...", user.getName());
                 enviarLembreteUltimoInsight(user);
             }
 
@@ -128,6 +140,12 @@ public class SyncScheduler {
 
     private void processarEEnviar(UserEntity user, StravaActivity activity) {
         try {
+            if (!isModalidadePermitida(activity.getSportType())) {
+                log.info("   [STRAVA] Atividade {} (tipo: {}) não é Run/Walk/TrailRun. Interrompendo processamento.",
+                        activity.getId(), activity.getSportType());
+                return;
+            }
+
             Integer hrMax = user.getHrMax();
             Integer hrResting = user.getHrResting();
             String hrZoneSource = user.getHrZoneSource();
@@ -149,22 +167,6 @@ public class SyncScheduler {
                 telegramClient.sendMessage("NOVO TREINO ANALISADO: " + activity.getName() + "\n\n" + insight);
                 activityService.saveActivity(user, activity, minuteAnalysis, zonaDominante, insight);
                 log.info("   [TELEGRAM] Análise do novo treino enviada.");
-
-                try {
-                    if (activity.getStartDateLocal() != null) {
-                        String dateStr = activity.getStartDateLocal().replace("Z", "");
-                        LocalDateTime startDate = LocalDateTime.parse(
-                                dateStr, java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME);
-
-                        if (startDate.getDayOfWeek() == java.time.DayOfWeek.SATURDAY) {
-                            log.info("   [WEEKLY PLANNER] Treino de sábado detectado para {}! Disparando planejamento da próxima semana...", user.getName());
-                            weeklyPlannerService.gerenciarPlanejamentoSemanalParaUsuario(user);
-                        }
-                    }
-                } catch (Exception e) {
-                    log.error("   [WEEKLY PLANNER] Erro ao disparar planejamento semanal automático: {}", e.getMessage(), e);
-                }
-
             } else {
                 log.warn("   [GEMINI] Falha temporária. Atividade salva sem insight.");
                 activityService.saveActivity(user, activity, minuteAnalysis, zonaDominante, null);
@@ -177,11 +179,7 @@ public class SyncScheduler {
     private void enviarLembreteUltimoInsight(UserEntity user) {
         activityRepository.findTopByUserIdOrderByStartDateDesc(user.getId()).ifPresentOrElse(activity -> {
             String type = activity.getSportType();
-            boolean modalidadePermitida = "Run".equalsIgnoreCase(type)
-                    || "Walk".equalsIgnoreCase(type)
-                    || "TrailRun".equalsIgnoreCase(type);
-
-            if (modalidadePermitida && isValidInsight(activity.getGeminiInsight())) {
+            if (isModalidadePermitida(type) && isValidInsight(activity.getGeminiInsight())) {
                 String lembrete = "RELEMBRANDO ÚLTIMO TREINO: " + activity.getName() + "\n\n" + activity.getGeminiInsight();
                 telegramClient.sendMessage(lembrete);
                 log.info("   [TELEGRAM] Fallback executado para {}: Último insight reenviado.", user.getName());
@@ -191,12 +189,19 @@ public class SyncScheduler {
             }
         }, () -> log.warn("   [FALLBACK] Nenhum treino encontrado no banco para {}.", user.getName()));
     }
+
+    private boolean isModalidadePermitida(String sportType) {
+        return "Run".equalsIgnoreCase(sportType)
+                || "Walk".equalsIgnoreCase(sportType)
+                || "TrailRun".equalsIgnoreCase(sportType);
+    }
+
     private boolean isActivityRecent(String dateStr, int maxDays) {
-        java.time.LocalDateTime activityDate = parseDate(dateStr);
-        if (activityDate.equals(java.time.LocalDateTime.MIN)) {
+        LocalDateTime activityDate = parseDate(dateStr);
+        if (activityDate.equals(LocalDateTime.MIN)) {
             return false;
         }
-        java.time.LocalDateTime cutoffDate = java.time.LocalDateTime.now().minusDays(maxDays);
+        LocalDateTime cutoffDate = LocalDateTime.now().minusDays(maxDays);
         return activityDate.isAfter(cutoffDate);
     }
 
@@ -216,6 +221,7 @@ public class SyncScheduler {
             return false;
         }
     }
+
     private boolean isValidInsight(String insight) {
         return insight != null && !insight.isEmpty() && !insight.startsWith("Erro");
     }
@@ -235,7 +241,7 @@ public class SyncScheduler {
                         .atZoneSameInstant(ZONE_SP)
                         .toLocalDateTime();
             }
-            return LocalDateTime.parse(normalized, java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            return LocalDateTime.parse(normalized, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
         } catch (Exception e) {
             log.warn("[SYNC-PARSER] Falha ao converter data '{}': {}", dateStr, e.getMessage());
             return LocalDateTime.MIN;
