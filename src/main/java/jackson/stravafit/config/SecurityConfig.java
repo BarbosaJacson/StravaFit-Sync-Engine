@@ -22,7 +22,15 @@ public class SecurityConfig {
                         .ignoringRequestMatchers("/api/strava/webhook/**", "/api/**")
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/strava/webhook/**", "/api/v1/debug/health").permitAll()
+                        .requestMatchers(
+                                "/",
+                                "/index.html",
+                                "/css/**",
+                                "/js/**",
+                                "/images/**",
+                                "/api/strava/webhook/**",
+                                "/api/v1/debug/health"
+                        ).permitAll()
                         .anyRequest().authenticated()
                 )
                 .oauth2Login(oauth2 -> oauth2

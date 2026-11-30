@@ -1,121 +1,143 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StravaFit — Painel do Atleta</title>
-  <link rel="stylesheet" href="./css/style.css" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StravaFit — Painel do Atleta</title>
+    <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
-<h1>StravaFit</h1>
 
-<section id="perfil">
-  <a id="btn-login-google" href="/oauth2/authorization/google" style="display: none;">Entrar com Google</a>
-  <h2>Meu Perfil</h2>
-  <p id="status-perfil">Carregando dados...</p>
-  <pre id="dados-perfil"></pre>
-</section>
-<section id="config-zonas">
-  <h2>Dados do Atleta e Zonas Cardíacas</h2>
-  <form id="form-perfil-zonas">
-    <div>
-      <label for="input-name">Nome:</label>
-      <input id="input-name" name="name" type="text" required />
+<main id="tela-login-google" class="login-hero" style="display: none;">
+    <div class="login-backdrop"></div>
+    <div class="login-container">
+        <div class="login-card">
+            <span class="brand-tag">STRAVAFIT • ZONAS FC &amp; PERFORMANCE</span>
+            <h1 class="brand-heading">StravaFit</h1>
+            <p class="login-copy">
+                Conecte sua conta Google para acessar seu perfil fisiológico, vincular o Strava e acompanhar seus treinos com clareza em qualquer dispositivo.
+            </p>
+            <a id="btn-login-google" class="btn-google-login" href="/oauth2/authorization/google">
+                Entrar com Google
+            </a>
+        </div>
     </div>
-    <div>
-      <label for="input-birth-date">Data de Nascimento:</label>
-      <input id="input-birth-date" name="birthDate" type="date" />
-    </div>
-    <div>
-      <label for="input-email">E-mail:</label>
-      <input id="input-email" name="email" type="email" />
-    </div>
+</main>
 
-    <div>
-      <label for="select-zone-source">Origem das Zonas Cardíacas:</label>
-      <select id="select-zone-source" name="hrZoneSource">
-        <option value="FORMULA">Fórmula de FC (Karvonen — FC Máx e Repouso)</option>
-        <option value="EXAM">Exame de Ergoespirometria (LV1, LV2 e FC Máx)</option>
-      </select>
+<div id="painel-atleta">
+    <header class="topbar">
+        <h1>StravaFit</h1>
+    </header>
+
+    <section id="perfil">
+        <h2>Meu Perfil</h2>
+        <p id="status-perfil">Carregando dados...</p>
+        <pre id="dados-perfil"></pre>
+    </section>
+
+    <section id="config-zonas">
+        <h2>Dados do Atleta e Zonas Cardíacas</h2>
+        <form id="form-perfil-zonas">
+            <div>
+                <label for="input-name">Nome:</label>
+                <input id="input-name" name="name" type="text" required />
+            </div>
+            <div>
+                <label for="input-birth-date">Data de Nascimento:</label>
+                <input id="input-birth-date" name="birthDate" type="date" />
+            </div>
+            <div>
+                <label for="input-email">E-mail:</label>
+                <input id="input-email" name="email" type="email" />
+            </div>
+
+            <div>
+                <label for="select-zone-source">Origem das Zonas Cardíacas:</label>
+                <select id="select-zone-source" name="hrZoneSource">
+                    <option value="FORMULA">Fórmula de FC (Karvonen — FC Máx e Repouso)</option>
+                    <option value="EXAM">Exame de Ergoespirometria (LV1, LV2 e FC Máx)</option>
+                </select>
+            </div>
+
+            <div id="campos-formula">
+                <div>
+                    <label for="input-hr-max-formula">FC Máxima (bpm):</label>
+                    <input id="input-hr-max-formula" name="hrMaxFormula" type="number" min="100" max="240" />
+                </div>
+                <div>
+                    <label for="input-hr-resting">FC de Repouso (bpm):</label>
+                    <input id="input-hr-resting" name="hrResting" type="number" min="30" max="130" />
+                </div>
+            </div>
+
+            <div id="campos-exame" style="display: none;">
+                <div>
+                    <label for="input-lv1">LV1 (bpm):</label>
+                    <input id="input-lv1" name="lv1" type="number" min="60" max="220" />
+                </div>
+                <div>
+                    <label for="input-lv2">LV2 (bpm):</label>
+                    <input id="input-lv2" name="lv2" type="number" min="80" max="230" />
+                </div>
+                <div>
+                    <label for="input-hr-max-exam">FC Máxima do Exame (bpm):</label>
+                    <input id="input-hr-max-exam" name="hrMaxExam" type="number" min="100" max="240" />
+                </div>
+            </div>
+
+            <button id="btn-salvar-perfil" type="submit">Salvar Dados e Zonas</button>
+            <p id="status-salvar-perfil"></p>
+        </form>
+    </section>
+
+    <section id="acoes">
+        <h2>Integrações e Sincronização</h2>
+        <a id="btn-conectar-strava" href="/api/strava/connect">Conectar / Reconectar Strava</a>
+        <button id="btn-sincronizar" type="button">Sincronizar Agora</button>
+        <p id="status-sync"></p>
+    </section>
+
+    <section id="secao-objetivos">
+        <h2>Objetivo do Atleta e Frequência Recomendada</h2>
+        <p id="resumo-objetivo-atual">Carregando objetivo ativo...</p>
+        <p id="recomendacao-frequencia">Frequência semanal recomendada: —</p>
+
+        <form id="form-objetivo">
+            <div>
+                <label for="select-goal-category">Objetivo Principal:</label>
+                <select id="select-goal-category" name="category">
+                    <option value="ROUTINE_CONSISTENCY">Rotina e Consistência</option>
+                    <option value="CARDIO_LONGEVITY">Saúde Cardíaca e Longevidade</option>
+                    <option value="HIGH_PERFORMANCE">Alta Performance</option>
+                </select>
+            </div>
+
+            <div>
+                <label for="input-event-name">Evento / Prova (opcional):</label>
+                <input id="input-event-name" name="eventName" type="text" placeholder="Ex.: Meia Maratona" />
+            </div>
+
+            <div>
+                <label for="input-event-date">Data do Evento (opcional):</label>
+                <input id="input-event-date" name="eventDate" type="date" />
+            </div>
+
+            <button id="btn-salvar-objetivo" type="submit">Salvar Objetivo</button>
+            <p id="status-salvar-objetivo"></p>
+        </form>
+    </section>
+
+    <div id="linha-solicitar-plano" class="linha-plano-semanal">
+        <button id="btn-solicitar-plano" type="button">Solicitar Programação Semanal</button>
+        <p id="status-plano-semanal"></p>
     </div>
-
-    <div id="campos-formula">
-      <div>
-        <label for="input-hr-max-formula">FC Máxima (bpm):</label>
-        <input id="input-hr-max-formula" name="hrMaxFormula" type="number" min="100" max="240" />
-      </div>
-      <div>
-        <label for="input-hr-resting">FC de Repouso (bpm):</label>
-        <input id="input-hr-resting" name="hrResting" type="number" min="30" max="130" />
-      </div>
-    </div>
-
-    <div id="campos-exame" style="display: none;">
-      <div>
-        <label for="input-lv1">LV1 (bpm):</label>
-        <input id="input-lv1" name="lv1" type="number" min="60" max="220" />
-      </div>
-      <div>
-        <label for="input-lv2">LV2 (bpm):</label>
-        <input id="input-lv2" name="lv2" type="number" min="80" max="230" />
-      </div>
-      <div>
-        <label for="input-hr-max-exam">FC Máxima do Exame (bpm):</label>
-        <input id="input-hr-max-exam" name="hrMaxExam" type="number" min="100" max="240" />
-      </div>
-    </div>
-
-    <button id="btn-salvar-perfil" type="submit">Salvar Dados e Zonas</button>
-    <p id="status-salvar-perfil"></p>
-  </form>
-</section>
-
-<section id="acoes">
-  <h2>Integrações e Sincronização</h2>
-  <a id="btn-conectar-strava" href="/api/strava/connect">Conectar / Reconectar Strava</a>
-  <button id="btn-sincronizar" type="button">Sincronizar Agora</button>
-  <p id="status-sync"></p>
-</section>
+</div>
 
 <div id="loading-screen" class="hidden">
-  <img src="./images/z2-run.jpg" alt="Carregando StravaFit" />
-  <p id="loading-text">Carregando...</p>
+    <img src="./images/z2-run.png" alt="Carregando StravaFit" />
+    <p id="loading-text">Carregando...</p>
 </div>
 
-<section id="secao-objetivos">
-  <h2>Objetivo do Atleta e Frequência Recomendada</h2>
-  <p id="resumo-objetivo-atual">Carregando objetivo ativo...</p>
-  <p id="recomendacao-frequencia">Frequência semanal recomendada: —</p>
-
-  <form id="form-objetivo">
-    <div>
-      <label for="select-goal-category">Objetivo Principal:</label>
-      <select id="select-goal-category" name="category">
-        <option value="ROUTINE_CONSISTENCY">Rotina e Consistência</option>
-        <option value="CARDIO_LONGEVITY">Saúde Cardíaca e Longevidade</option>
-        <option value="HIGH_PERFORMANCE">Alta Performance</option>
-      </select>
-    </div>
-
-    <div>
-      <label for="input-event-name">Evento / Prova (opcional):</label>
-      <input id="input-event-name" name="eventName" type="text" placeholder="Ex.: Meia Maratona" />
-    </div>
-
-    <div>
-      <label for="input-event-date">Data do Evento (opcional):</label>
-      <input id="input-event-date" name="eventDate" type="date" />
-    </div>
-
-    <button id="btn-salvar-objetivo" type="submit">Salvar Objetivo</button>
-    <p id="status-salvar-objetivo"></p>
-  </form>
-</section>
-
-<div id="linha-solicitar-plano" class="linha-plano-semanal">
-  <button id="btn-solicitar-plano" type="button">Solicitar Programação Semanal</button>
-  <p id="status-plano-semanal"></p>
-</div>
 <script src="./js/app.js"></script>
 </body>
 </html>

@@ -39,3 +39,74 @@ section {
   max-height: 50vh;
   border-radius: 12px;
 }
+
+.login-hero {
+  position: relative;
+  min-height: 100dvh;
+  width: 100%;
+  background: url("../images/z2-run.png") center / cover no-repeat #05070b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+}
+
+.login-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 7, 11, 0.65);
+}
+
+.login-container {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 460px;
+}
+
+.login-card {
+  background: rgba(19, 26, 38, 0.92);
+  color: #f3f6fb;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: clamp(24px, 5vw, 36px);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.brand-tag {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #38bdf8;
+  margin-bottom: 10px;
+}
+
+.brand-heading {
+  margin: 0 0 12px;
+  font-size: clamp(28px, 6vw, 38px);
+}
+
+.login-copy {
+  margin: 0 0 24px;
+  color: #cbd5e1;
+  line-height: 1.5;
+}
+
+.btn-google-login {
+  display: inline-block;
+  width: 100%;
+  text-align: center;
+  box-sizing: border-box;
+  padding: 12px 18px;
+  border-radius: 10px;
+  background: #1d9bf0;
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.btn-google-login:hover {
+  background: #0284c7;
+}
