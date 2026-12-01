@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -43,6 +44,7 @@ public class StravaWebhookController {
     /**
      * Recebimento de Eventos (POST) - Chamado quando você salva uma atividade.
      */
+
     @PostMapping
     public ResponseEntity<Void> handleStravaEvent(@RequestBody Map<String, Object> payload) {
         log.info("[WEBHOOK] Evento recebido: {}", payload);
