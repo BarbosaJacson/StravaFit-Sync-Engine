@@ -20,6 +20,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -33,6 +35,8 @@ public class UserSyncProcessor {
     private final ActivityRepository activityRepository;
     private final UserRepository userRepository;
 
+
+    private static final Set<Long> ATIVIDADES_EM_PROCESSAMENTO = ConcurrentHashMap.newKeySet();
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
     /**
@@ -106,6 +110,13 @@ public class UserSyncProcessor {
     }
 
     private void processarEEnviar(UserEntity user, StravaActivity activity) {
+        // Tenta adicionar o ID da atividade no Set.
+        // Se o .add() retornar FALSE, significa que outra Thread já está processando esse treino agora!
+        if (!ATIVIDADES_EM_PROCESSAMENTO.add(activity.getId())) {
+            log.warn("   [DUPLICIDADE] A atividade {} já está sendo processada por outra thread ativa. Abortando execução duplicada.", activity.getId());
+            return;
+        }
+
         try {
             if (!isModalidadePermitida(activity.getSportType())) {
                 log.info("   [STRAVA] Atividade {} (tipo: {}) não é Run/Walk/TrailRun. Interrompendo processamento.",
@@ -140,8 +151,12 @@ public class UserSyncProcessor {
             }
         } catch (Exception e) {
             log.error("Erro ao processar e enviar atividade {}: {}", activity.getId(), e.getMessage(), e);
+        } finally {
+            // MUITO IMPORTANTE: Garante que ao terminar (com sucesso ou erro), o ID é removido da trava
+            ATIVIDADES_EM_PROCESSAMENTO.remove(activity.getId());
         }
     }
+
 
     private void enviarLembreteUltimoInsight(UserEntity user) {
         activityRepository.findTopByUserIdOrderByStartDateDesc(user.getId()).ifPresentOrElse(activity -> {
