@@ -1,0 +1,43 @@
+LINHA DO TEMPO: COMPORTAMENTO NO COLD START (SISTEMA FRIO)
+========================================================================================
+
+ TEMPO  │   AÇÕES DO STRAVA                │   AÇÕES DO CLOUD RUN / SPRING BOOT
+────────┼──────────────────────────────────┼────────────────────────────────────────────
+  00s   │ 🚀 Envia Webhook (1ª Tentativa)  │ ❄️ Servidor desligado. Google Cloud inicia
+        │    (Inicia cronômetro de 2s)     │    o Cold Start do seu container do zero.
+        │                                  │    A conexão fica represada esperando o boot.
+────────┼──────────────────────────────────┼────────────────────────────────────────────
+  02s   │ ⚠️ Timeout de 2s atingido!       │ ⚙️ Spring Boot continua ligando em background.
+        │    Strava fecha a conexão HTTP,  │    (O Cloud Run não cancela a inicialização).
+        │    assume falha e agenda reenvio │
+        │    para daqui a ~85s.            │
+────────┼──────────────────────────────────┼────────────────────────────────────────────
+  30s   │ ⏳ Aguardando tempo de reenvio...│ 🔥 Spring Boot terminou de ligar com sucesso!
+        │                                  │    ├─ Processa a requisição da 1ª tentativa.
+        │                                  │    ▼
+        │                                  │ 🟢 Thread 1 inicia sincronização real.
+        │                                  │    ID da atividade adicionado à Trava:
+        │                                  │    [ATIVIDADES_EM_PROCESSAMENTO 🔒] (Em uso!)
+────────┼──────────────────────────────────┼────────────────────────────────────────────
+  45s   │ ⏳ Aguardando tempo de reenvio...│ 🧠 Thread 1 está ativa no background:
+        │                                  │    consultando detalhes do treino e chamando
+        │                                  │    a API do Gemini (leva ~1 minuto no total).
+────────┼──────────────────────────────────┼────────────────────────────────────────────
+  85s   │ 🔄 Envia Webhook (2ª Tentativa)  │ ⚡ Como o servidor já está quente:
+        │    (Reenvio de segurança do      │    Controller recebe e responde imediatamente:
+        │     Strava)                      │    ◀── HTTP 200 OK (Em milissegundos!)
+        │                                  │    Simultaneamente, dispara a Thread 2.
+        │                                  │    ▼
+        │                                  │ 🔴 Thread 2 tenta iniciar, mas lê a Trava:
+        │                                  │    [ATIVIDADES_EM_PROCESSAMENTO 🔒]
+        │                                  │    "Atividade já está sendo processada!"
+        │                                  │    ⚠️ LOG: [DUPLICIDADE] Abortando execução!
+        │                                  │    (Thread 2 morre aqui silenciosamente 💀)
+────────┼──────────────────────────────────┼────────────────────────────────────────────
+  90s   │ ✅ Strava recebeu o 200 OK       │ 🧠 Thread 1 finaliza a chamada do Gemini,
+        │    do reenvio e encerra o ciclo. │    grava o insight no banco e envia o card
+        │    Nenhum novo webhook é enviado.│    de treino para o Telegram!
+        │                                  │    ▼
+        │                                  │ 🔓 Remove o ID da atividade da Trava:
+        │                                  │    [ATIVIDADES_EM_PROCESSAMENTO 🔓] (Liberado!)
+========================================================================================

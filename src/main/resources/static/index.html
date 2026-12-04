@@ -3,27 +3,32 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>StravaFit — Painel do Atleta</title>
+    <title>Zone2Insight Sync — Painel do Atleta</title>
     <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
-
 <main id="tela-login-google" class="login-hero" style="display: none;">
     <div class="login-backdrop"></div>
     <div class="login-container">
         <div class="login-card">
-            <span class="brand-tag">STRAVAFIT • ZONAS FC &amp; PERFORMANCE</span>
-            <h1 class="brand-heading">StravaFit</h1>
+            <span class="brand-tag">ZONE 2 • INSIGHT SYNC &amp; SINCRONIZAÇÃO</span>
+            <h1 class="brand-heading">Zone 2 Insight <span>Sync</span></h1>
             <p class="login-copy">
-                Conecte sua conta Google para acessar seu perfil fisiológico, vincular o Strava e acompanhar seus treinos com clareza em qualquer dispositivo.
+                Conecte sua conta Google para calibrar suas zonas cardíacas, integrar seu Strava e receber análises fisiológicas precisas em qualquer dispositivo.
             </p>
+
+            <ul class="login-highlights">
+                <li>Zonas por Fórmula de Karvonen ou Ergoespirometria (LV1/LV2)</li>
+                <li>Sincronização automática e monitoramento aeróbico em Zona 2</li>
+            </ul>
+
             <a id="btn-login-google" class="btn-google-login" href="/oauth2/authorization/google">
                 Entrar com Google
             </a>
+            <p class="login-footnote">Acesso seguro via autenticação Google OAuth2</p>
         </div>
     </div>
 </main>
-
 <div id="painel-atleta">
     <header class="topbar">
         <h1>StravaFit</h1>

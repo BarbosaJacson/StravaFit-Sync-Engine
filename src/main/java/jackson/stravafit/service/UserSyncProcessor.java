@@ -63,6 +63,8 @@ public class UserSyncProcessor {
                     .filter(act -> isModalidadePermitida(act.getSportType()))
                     .toList();
 
+            // Se for Ciclismo, Musculação, etc., encerra aqui!
+            // Como o token foi renovado apenas em memória, nada foi salvo no MySQL até agora.
             if (atividadesElegiveis.isEmpty()) {
                 log.info("   [STRAVA] Atividade fora das modalidades permitidas (Run/Walk/TrailRun) para {}. Interrompendo fluxo.", user.getName());
                 return;
@@ -92,14 +94,22 @@ public class UserSyncProcessor {
             if (treinoPendente.isPresent()) {
                 StravaActivity activity = treinoPendente.get();
                 log.info("-> NOVO TREINO DETECTADO PARA ANÁLISE: {} (ID: {}) | Atleta: {}", activity.getName(), activity.getId(), user.getName());
+
+                // ==========================================
+                // MOMENTO DA GRAVAÇÃO NO MYSQL:
+                // Só salvamos o token renovado no banco agora, pois sabemos que o treino é válido e será processado!
+                userRepository.save(user);
+                log.info("[MySQL] Token atualizado e persistido com sucesso para o usuário {}.", user.getName());
+                // ==========================================
+
                 processarEEnviar(user, activity);
             } else {
-                log.info("-> Nenhum treino novo pendente para {}. Verificando último insight elegível...", user.getName());
-                enviarLembreteUltimoInsight(user);
+                log.info("-> Nenhum treino novo pendente para {}. Finalizando sincronização...", user.getName());
             }
 
         } catch (HttpClientErrorException.Unauthorized e) {
-            if (renovarToken(user)) {
+            // Tenta renovar apenas na memória e repete o processo
+            if (renovarTokenEmMemoria(user)) {
                 sincronizarUsuario(user);
             } else {
                 log.error("ERRO CRÍTICO: Falha na renovação do token para {}. Sincronização abortada.", user.getName());
@@ -118,12 +128,6 @@ public class UserSyncProcessor {
         }
 
         try {
-            if (!isModalidadePermitida(activity.getSportType())) {
-                log.info("   [STRAVA] Atividade {} (tipo: {}) não é Run/Walk/TrailRun. Interrompendo processamento.",
-                        activity.getId(), activity.getSportType());
-                return;
-            }
-
             Integer hrMax = user.getHrMax();
             Integer hrResting = user.getHrResting();
             String hrZoneSource = user.getHrZoneSource();
@@ -157,21 +161,6 @@ public class UserSyncProcessor {
         }
     }
 
-
-    private void enviarLembreteUltimoInsight(UserEntity user) {
-        activityRepository.findTopByUserIdOrderByStartDateDesc(user.getId()).ifPresentOrElse(activity -> {
-            String type = activity.getSportType();
-            if (isModalidadePermitida(type) && isValidInsight(activity.getGeminiInsight())) {
-                String lembrete = "RELEMBRANDO ÚLTIMO TREINO: " + activity.getName() + "\n\n" + activity.getGeminiInsight();
-                telegramClient.sendMessage(lembrete);
-                log.info("   [TELEGRAM] Fallback executado para {}: Último insight reenviado.", user.getName());
-            } else {
-                log.info("   [FALLBACK] Última atividade de {} (tipo: {}) não elegível para reenvio de insight.",
-                        user.getName(), type);
-            }
-        }, () -> log.warn("   [FALLBACK] Nenhum treino encontrado no banco para {}.", user.getName()));
-    }
-
     private boolean isModalidadePermitida(String sportType) {
         return "Run".equalsIgnoreCase(sportType)
                 || "Walk".equalsIgnoreCase(sportType)
@@ -187,22 +176,26 @@ public class UserSyncProcessor {
         return activityDate.isAfter(cutoffDate);
     }
 
-    private boolean renovarToken(UserEntity user) {
+    private boolean renovarTokenEmMemoria(UserEntity user) {
         try {
+            // Busca o novo token na API do Strava
             TokenResponse novoToken = authService.refreshToken(user.getStravaRefreshToken());
+
+            // Atualiza as propriedades APENAS no objeto em memória (Java)
             user.setStravaAccessToken(novoToken.getAccessToken());
             if (novoToken.getRefreshToken() != null && !novoToken.getRefreshToken().isBlank()) {
                 user.setStravaRefreshToken(novoToken.getRefreshToken());
             }
             user.setStravaTokenExpiresAt(novoToken.getExpiresAt());
-            userRepository.save(user);
-            log.info("Token Strava renovado e salvo no MySQL para {}.", user.getName());
+
+            log.info("[MEMÓRIA] Token Strava renovado apenas em memória para {}.", user.getName());
             return true;
         } catch (Exception e) {
             log.error("ERRO CRÍTICO na renovação do token de {}: {}", user.getName(), e.getMessage());
             return false;
         }
     }
+
 
     private boolean isValidInsight(String insight) {
         return insight != null && !insight.isEmpty() && !insight.startsWith("Erro");
