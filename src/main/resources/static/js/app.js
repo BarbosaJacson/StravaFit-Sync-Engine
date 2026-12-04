@@ -107,6 +107,7 @@ async function carregarPerfil() {
   const statusEl = document.getElementById("status-perfil");
   const dadosEl = document.getElementById("dados-perfil");
   const telaLoginEl = document.getElementById("tela-login-google");
+  const telaConectarStravaEl = document.getElementById("tela-conectar-strava");
   const painelAtletaEl = document.getElementById("painel-atleta");
 
   mostrarCarregamento("Carregando perfil do atleta...");
@@ -117,6 +118,7 @@ async function carregarPerfil() {
     ]);
     if (!resp.ok) {
       if (telaLoginEl) telaLoginEl.style.display = "flex";
+      if (telaConectarStravaEl) telaConectarStravaEl.style.display = "none";
       if (painelAtletaEl) painelAtletaEl.style.display = "none";
       if (statusEl) statusEl.textContent = "Faça login com sua conta Google para acessar o painel.";
       if (dadosEl) dadosEl.textContent = "";
@@ -124,6 +126,14 @@ async function carregarPerfil() {
     }
     const user = await resp.json();
     if (telaLoginEl) telaLoginEl.style.display = "none";
+
+    if (!user.stravaConnected) {
+      if (telaConectarStravaEl) telaConectarStravaEl.style.display = "block";
+      if (painelAtletaEl) painelAtletaEl.style.display = "none";
+      return;
+    }
+
+    if (telaConectarStravaEl) telaConectarStravaEl.style.display = "none";
     if (painelAtletaEl) painelAtletaEl.style.display = "block";
     preencherFormularioPerfil(user);
     if (statusEl) {
@@ -133,12 +143,13 @@ async function carregarPerfil() {
       dadosEl.textContent = JSON.stringify(user, null, 2);
     }
   } catch (err) {
-      if (telaLoginEl) telaLoginEl.style.display = "flex";
-      if (painelAtletaEl) painelAtletaEl.style.display = "none";
-      if (statusEl) statusEl.textContent = "Erro ao consultar /api/me: " + err.message;
-    } finally {
-      esconderCarregamento();
-    }
+    if (telaLoginEl) telaLoginEl.style.display = "flex";
+    if (telaConectarStravaEl) telaConectarStravaEl.style.display = "none";
+    if (painelAtletaEl) painelAtletaEl.style.display = "none";
+    if (statusEl) statusEl.textContent = "Erro ao consultar /api/me: " + err.message;
+  } finally {
+    esconderCarregamento();
+  }
 }
 const btnSincronizarEl = document.getElementById("btn-sincronizar");
 if (btnSincronizarEl) {

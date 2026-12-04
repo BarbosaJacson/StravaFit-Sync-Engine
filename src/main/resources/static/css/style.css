@@ -1,19 +1,15 @@
+* {
+  box-sizing: border-box;
+}
+
 body {
   font-family: system-ui, -apple-system, sans-serif;
   margin: 0;
-  padding: 24px;
-  background: #f5f7fa;
-  color: #161b22;
+  background: #05070b;
+  color: #f3f6fb;
 }
 
-section {
-  background: #ffffff;
-  border: 1px solid #d8dee4;
-  border-radius: 10px;
-  padding: 16px 20px;
-  margin-bottom: 18px;
-}
-
+/* Tela de carregamento */
 #loading-screen {
   position: fixed;
   inset: 0;
@@ -40,40 +36,126 @@ section {
   border-radius: 12px;
 }
 
+/* Banner e navegação superior */
+.entry-banner {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  width: 100%;
+  background: rgba(10, 12, 16, 0.95);
+  border-bottom: 1px solid #1f2430;
+  backdrop-filter: blur(8px);
+}
+
+.entry-banner-inner {
+  width: min(92%, 1280px);
+  margin: 0 auto;
+  padding: 14px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.entry-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 16px;
+}
+
+.brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #1d9bf0;
+}
+
+.brand-logo {
+  height: 35px;
+  width: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.entry-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(14px, 3vw, 32px);
+  flex-wrap: wrap;
+}
+
+.entry-nav a {
+  color: #cbd5e1;
+  text-decoration: none;
+  font-size: clamp(14px, 1.15vw, 17px);
+}
+
+.entry-nav a:hover {
+  color: #ffffff;
+}
+
+/* Botões de login */
+.btn-banner-google,
+.btn-google-login {
+  display: inline-block;
+  text-align: center;
+  border-radius: 10px;
+  background: #1d9bf0;
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.2s ease;
+}
+
+.btn-banner-google {
+  padding: 10px 18px;
+  font-size: clamp(14px, 1.05vw, 16px);
+  white-space: nowrap;
+}
+
+.btn-google-login {
+  width: 100%;
+  padding: 12px 18px;
+  font-size: 15px;
+}
+
+.btn-banner-google:hover,
+.btn-google-login:hover {
+  background: #0284c7;
+}
+
+/* Hero e container principal */
 .login-hero {
   position: relative;
   min-height: 100dvh;
   width: 100%;
-  background: url("../images/z2-run.png") center / cover no-repeat #05070b;
+  background: #000000;
+  color: #ffffff;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 20px;
-  box-sizing: border-box;
+  padding: 0 16px 48px;
 }
 
 .login-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(5, 7, 11, 0.65);
+  display: none;
 }
 
 .login-container {
   position: relative;
   z-index: 1;
-  width: 100%;
-  max-width: 460px;
+  width: min(92%, 1280px);
+  margin: 32px auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
 }
 
-.login-card {
-  background: rgba(19, 26, 38, 0.92);
-  color: #f3f6fb;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 16px;
-  padding: clamp(24px, 5vw, 36px);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-}
-
+/* Tipografia e seções */
 .brand-tag {
   display: inline-block;
   font-size: 12px;
@@ -85,28 +167,222 @@ section {
 
 .brand-heading {
   margin: 0 0 12px;
-  font-size: clamp(28px, 6vw, 38px);
+  font-size: clamp(32px, 4.5vw, 48px);
+  line-height: 1.15;
+  color: #ffffff;
+}
+
+.brand-heading {
+  margin: 0 0 14px;
+  font-size: clamp(36px, 5vw, 56px);
+  line-height: 1.12;
+  color: #ffffff;
 }
 
 .login-copy {
-  margin: 0 0 24px;
+  margin: 0 0 22px;
   color: #cbd5e1;
+  line-height: 1.6;
+  text-align: justify;
+}
+
+.login-footnote {
+  margin: 12px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.login-card,
+.info-section {
+  background: #12151c;
+  color: #ffffff;
+  border: 1px solid #222836;
+  border-radius: 16px;
+  padding: clamp(22px, 4vw, 34px);
+  margin: 0;
+  text-align: justify;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+}
+
+.features-section {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 12px 0;
+  margin: 0;
+  width: 100%;
+}
+
+.features-header {
+  text-align: center;
+  max-width: 820px;
+  margin: 0 auto 24px;
+}
+
+.features-header h2 {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 3.2vw, 34px);
+  color: #ffffff;
+}
+
+.features-header p {
+  margin: 0;
+  color: #94a3b8;
   line-height: 1.5;
 }
 
-.btn-google-login {
-  display: inline-block;
-  width: 100%;
-  text-align: center;
-  box-sizing: border-box;
-  padding: 12px 18px;
-  border-radius: 10px;
-  background: #1d9bf0;
-  color: #ffffff;
-  font-weight: 600;
-  text-decoration: none;
+.features-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
 }
 
-.btn-google-login:hover {
-  background: #0284c7;
+.info-section p,
+.info-section li {
+  color: #e2e8f0;
+  line-height: 1.6;
+  text-align: justify;
+}
+
+.info-section h2,
+.features-header h2 {
+  margin: 0 0 12px;
+  font-size: clamp(20px, 3.5vw, 24px);
+  color: #ffffff;
+}
+
+.info-section ul {
+  margin: 12px 0 0;
+  padding-left: 20px;
+  text-align: justify;
+  display: grid;
+  gap: 8px;
+}
+
+.faq-item + .faq-item {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #222836;
+}
+
+.faq-item h3 {
+  margin: 0 0 6px;
+  font-size: 17px;
+  color: #38bdf8;
+}
+
+.features-header p {
+  margin: 0 0 20px;
+  color: #94a3b8;
+  line-height: 1.5;
+}
+.features-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+.feature-box {
+  background: #0b0f17;
+  border: 1px solid #222836;
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feature-icon {
+  font-size: 24px;
+  color: #38bdf8;
+}
+
+.feature-box h3 {
+  margin: 0;
+  font-size: clamp(17px, 1.3vw, 20px);
+  color: #ffffff;
+}
+
+.feature-box p {
+  margin: 0;
+  font-size: clamp(14px, 1.05vw, 16px);
+  color: #cbd5e1;
+  line-height: 1.55;
+  text-align: left;
+}
+
+.entry-footer {
+  margin-top: 8px;
+  padding: 18px 8px 0;
+  border-top: 1px solid #1f2430;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+/* Responsividade */
+@media (max-width: 1024px) {
+  .features-grid,
+  .cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .entry-banner-inner,
+  .login-container {
+    width: 94%;
+  }
+
+  .entry-banner-inner {
+    padding: 12px 0;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .login-container {
+    margin-top: 18px;
+  }
+
+  .entry-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #ffffff;
+    text-decoration: none;
+    font-size: clamp(16px, 1.35vw, 20px);
+    font-weight: 600;
+  }
+
+  .brand-logo {
+    height: 24px;
+  }
+
+  .entry-nav {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #1f2430;
+  }
+
+  .entry-nav a {
+    font-size: 12px;
+  }
+
+  .btn-banner-google {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+
+  .features-grid,
+  .cards-grid {
+    grid-template-columns: 1fr;
+  }
 }
