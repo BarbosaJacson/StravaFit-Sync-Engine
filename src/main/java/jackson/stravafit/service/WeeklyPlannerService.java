@@ -12,11 +12,16 @@ import jackson.stravafit.repository.UserRepository;
 import jackson.stravafit.repository.WorkoutPrescriptionRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.*;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.Period;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -42,21 +47,34 @@ public class WeeklyPlannerService {
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
+    public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
+
+    private enum TipoSessaoSemanal {
+        BASE_CURTA(1, "Base Curta / Cenário 1 (Meio de Semana)"),
+        INTENSIDADE_TIROS(2, "Tiros / Intensidade / Cenário 2 (Meio de Semana)"),
+        BASE_LONGA(1, "Base Longa / Longão / Cenário 1 (Fim de Semana)");
+
+        final int cenario;
+        final String descricao;
+
+        TipoSessaoSemanal(int cenario, String descricao) {
+            this.cenario = cenario;
+            this.descricao = descricao;
+        }
+    }
+
     @Transactional
     public void gerenciarPlanejamentoSemanalParaUsuario(UserEntity user) {
         log.info("[WEEKLY PLANNER] Gerando planejamento semanal para o atleta: {} (ID: {})", user.getName(), user.getId());
         try {
             List<ActivitySummaryEntity> treinosAnteriores = buscarTreinosSemanaAnterior(user.getId());
-
             String respostaIA = gerarPrescricaoSemanalIA(user, treinosAnteriores);
-
             processarESalvarPrescricoes(respostaIA, user);
             log.info("[WEEKLY PLANNER] Planejamento semanal concluído para {}.", user.getName());
         } catch (Exception e) {
             log.error("[WEEKLY PLANNER] Erro crítico ao gerar planejamento semanal para {}: {}", user.getName(), e.getMessage(), e);
         }
     }
-    public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
 
     @Transactional
     public SolicitacaoPlanejamentoResult solicitarPlanejamentoSemanalUsuario(UserEntity user) {
@@ -65,7 +83,7 @@ public class WeeklyPlannerService {
         }
 
         ZonedDateTime agoraSp = ZonedDateTime.now(ZONE_SP);
-        if (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY && agoraSp.toLocalTime().isBefore(java.time.LocalTime.of(16, 0))) {
+        if (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY && agoraSp.toLocalTime().isBefore(LocalTime.of(16, 0))) {
             return new SolicitacaoPlanejamentoResult(
                     false,
                     "A solicitação da programação da próxima semana abre hoje (domingo) às 16:00."
@@ -102,17 +120,54 @@ public class WeeklyPlannerService {
                 ? hoje.atTime(15, 59, 59)
                 : hoje.atTime(23, 59, 59);
 
-
         log.info("[WEEKLY PLANNER] Buscando treinos da semana entre {} e {} para userId={}", inicioSemana, fimSemana, userId);
 
         return activitySummaryRepository.findByUserIdAndStartDateBetweenOrderByStartDateAsc(userId, inicioSemana, fimSemana);
     }
 
+    private Map<DayOfWeek, TipoSessaoSemanal> mapearPapeisDosDias(List<DayOfWeek> diasConfigurados) {
+        Map<DayOfWeek, TipoSessaoSemanal> mapa = new LinkedHashMap<>();
+        List<DayOfWeek> diasUteis = diasConfigurados.stream()
+                .filter(d -> d != DayOfWeek.SATURDAY && d != DayOfWeek.SUNDAY)
+                .toList();
+        List<DayOfWeek> fimDeSemana = diasConfigurados.stream()
+                .filter(d -> d == DayOfWeek.SATURDAY || d == DayOfWeek.SUNDAY)
+                .toList();
+
+        // Fim de semana: prioriza Base Longa (longão)
+        for (int i = 0; i < fimDeSemana.size(); i++) {
+            DayOfWeek diaFds = fimDeSemana.get(i);
+            mapa.put(diaFds, i == 0 ? TipoSessaoSemanal.BASE_LONGA : TipoSessaoSemanal.BASE_CURTA);
+        }
+
+        // Meio de semana:
+        // - Se houver apenas 1 dia útil (ex.: 2 treinos na semana = 1 meio + 1 fds), prioriza Intensidade/Tiros
+        // - Se houver 2+ dias úteis, alterna Base Curta e Intensidade/Tiros (e assume Base Longa se não houver fds)
+        for (int i = 0; i < diasUteis.size(); i++) {
+            DayOfWeek diaUtil = diasUteis.get(i);
+            if (diasUteis.size() == 1) {
+                mapa.put(diaUtil, TipoSessaoSemanal.INTENSIDADE_TIROS);
+            } else if (fimDeSemana.isEmpty() && i == diasUteis.size() - 1) {
+                mapa.put(diaUtil, TipoSessaoSemanal.BASE_LONGA);
+            } else {
+                mapa.put(diaUtil, (i % 2 == 1) ? TipoSessaoSemanal.INTENSIDADE_TIROS : TipoSessaoSemanal.BASE_CURTA);
+            }
+        }
+
+        Map<DayOfWeek, TipoSessaoSemanal> ordenado = new LinkedHashMap<>();
+        for (DayOfWeek d : diasConfigurados) {
+            ordenado.put(d, mapa.getOrDefault(d, TipoSessaoSemanal.BASE_CURTA));
+        }
+        return ordenado;
+    }
+
     private int determinarNivelPorEI(double mediaEI, String gender, String goalCategory, int cenario) {
+        int nivelMaximo = (cenario == 2) ? 10 : 12;
         double[] cortes = obterCortesNivel(gender, goalCategory, cenario);
+
         for (int i = cortes.length - 1; i >= 0; i--) {
             if (mediaEI >= cortes[i]) {
-                return i + 2; // cortes[0] -> nível 2, ..., cortes[10] -> nível 12
+                return Math.min(nivelMaximo, i + 2);
             }
         }
         return 1;
@@ -122,21 +177,22 @@ public class WeeklyPlannerService {
         boolean isFemale = "FEMALE".equalsIgnoreCase(gender);
         String goal = goalCategory != null ? goalCategory.trim().toUpperCase() : "ROUTINE_CONSISTENCY";
 
-        // Cortes mínimos de mediaEI para atingir os níveis 2 até 12 (nível 1 é o padrão abaixo de cortes[0])
         if (isFemale && "ROUTINE_CONSISTENCY".equals(goal) && cenario == 1) {
-            return new double[]{0.98, 1.00, 1.02, 1.03, 1.04, 1.06, 1.07, 1.09, 1.10, 1.11, 1.13};
+            return new double[]{0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.11, 1.13};
         }
         if (isFemale && "CARDIO_LONGEVITY".equals(goal) && cenario == 1) {
-            return new double[]{1.01, 1.03, 1.05, 1.07, 1.08, 1.10, 1.12, 1.13, 1.15, 1.17, 1.19};
+            return new double[]{1.01, 1.03, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
         }
         if (isFemale && "HIGH_PERFORMANCE".equals(goal) && cenario == 1) {
-            return new double[]{1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.14, 1.16, 1.17, 1.19};
+            return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
         }
         if (isFemale && cenario == 2) {
-            return new double[]{1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.14, 1.16, 1.17, 1.19};
+            return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
         }
-        // Padrão masculino / fallback alinhado à escala 1.00 -> 1.20
-        return new double[]{1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.14, 1.16, 1.18, 1.20};
+        if ("HIGH_PERFORMANCE".equals(goal) && cenario == 2) {
+            return new double[]{1.05, 1.07, 1.09, 1.12, 1.14, 1.16, 1.18, 1.20, 1.21};
+        }
+        return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.20};
     }
 
     private double calcularMediaEIDosUltimos5Dias(
@@ -168,7 +224,6 @@ public class WeeklyPlannerService {
         if (frequenciaSemanal != null && frequenciaSemanal > 0 && diasConfigurados.size() > frequenciaSemanal) {
             diasConfigurados = diasConfigurados.subList(0, frequenciaSemanal);
         }
-        List<DayOfWeek> diasSelecionados = diasConfigurados;
 
         List<ActivitySummaryEntity> listaTiros = activitySummaryRepository
                 .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(user.getId(), 2);
@@ -181,12 +236,13 @@ public class WeeklyPlannerService {
                 .map(g -> g.getCategory() != null ? g.getCategory().name() : "ROUTINE_CONSISTENCY")
                 .orElse("ROUTINE_CONSISTENCY");
 
+        Map<DayOfWeek, TipoSessaoSemanal> papeisPorDia = mapearPapeisDosDias(diasConfigurados);
         Map<DayOfWeek, Double> mediasEIPorDia = new LinkedHashMap<>();
         Map<DayOfWeek, Integer> niveisPorDia = new LinkedHashMap<>();
 
-        for (int i = 0; i < diasConfigurados.size(); i++) {
-            DayOfWeek dia = diasConfigurados.get(i);
-            int cenarioDia = (i % 2 == 1) ? 2 : 1;
+        for (DayOfWeek dia : diasConfigurados) {
+            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.cenario;
             List<ActivitySummaryEntity> baseHistorico = (cenarioDia == 2) ? listaTiros : listaCenario1;
             double mediaDia = calcularMediaEIDosUltimos5Dias(baseHistorico, dia);
             int nivelDia = determinarNivelPorEI(mediaDia, gender, goalCategory, cenarioDia);
@@ -217,7 +273,9 @@ public class WeeklyPlannerService {
         sb.append("REGRA MANDATÓRIA DE FORMATAÇÃO: GERE O CONTEÚDO DOS CAMPOS UTILIZANDO APENAS TEXTO PURO. É ESTRITAMENTE PROIBIDO O USO DE MARKDOWN (COMO ASTERISCOS, NEGRITO, HASHTAGS OU NEGRITOS DUPLOS) DENTRO DAS TAGS XML.\n\n");
 
         sb.append("TOM DE VOZ E EMPATIA:\n");
-        sb.append("Seja extremamente amigável, próximo e encorajador. Fale diretamente com o atleta chamando-o pelo primeiro nome (").append(user.getName()).append("). Mantenha uma postura de parceiro técnico que vibra com o progresso do atleta.\n\n");
+        sb.append("Seja extremamente amigável, próximo e encorajador. Fale diretamente com o atleta chamando-o pelo primeiro nome (")
+                .append(user.getName())
+                .append("). Mantenha uma postura de parceiro técnico que vibra com o progresso do atleta.\n\n");
 
         if (scientificContext != null && !scientificContext.isBlank()) {
             sb.append("--- BASE DE CONHECIMENTO CIENTÍFICO E DIRETRIZES DE PRESCRIÇÃO (MONGODB) ---\n");
@@ -294,29 +352,46 @@ public class WeeklyPlannerService {
         }
         sb.append("\n");
 
-        sb.append("--- DIRETRIZES DE CENÁRIO E NÍVEIS OBRIGATÓRIOS DO SISTEMA ---\n");
+        sb.append("--- DIRETRIZES DE CENÁRIO, MÉDIA DE EI E POSICIONAMENTO DE NÍVEL POR DIA ---\n");
+        sb.append("INSTRUÇÃO DE ANÁLISE DO EI E PROGRESSÃO (MONGODB): Para cada dia listado abaixo, utilize a Média de Efficiency Index (EI) acumulada das últimas até 5 sessões daquele dia específico e o Nível Calculado para comparar com o documento JSON correspondente no MongoDB (objetivo e gênero do atleta). ")
+                .append("Avalie em que ponto da escala o atleta está posicionado (consolidação/adaptação no nível atual ou prontidão para progredir de nível conforme os gatilhos do MongoDB) e registre essa análise técnica na tag <justification> de cada treino.\n");
+
+        sb.append("INSTRUÇÃO DE DIAS: Gere OBRIGATORIAMENTE exatamente ")
+                .append(diasConfigurados.size())
+                .append(" bloco(s) <prescription>, um para cada <scheduled_date> listado acima (")
+                .append(diasConfigurados.stream()
+                        .map(d -> inicioSemanaAlvo.with(d).toString())
+                        .toList())
+                .append("). É PROIBIDO omitir qualquer dia da lista (incluindo o treino de fim de semana/longão) e seja conciso no campo <method> para não truncar os últimos dias.\n\n");
+
+        sb.append("INSTRUÇÃO OBRIGATÓRIA DE VOLUME (REGRA DOS 80% PARA BASE CURTA): ")
+                .append("A sessão classificada como BASE_LONGA (longão de fim de semana) define o teto de volume aeróbico da semana. ")
+                .append("Toda sessão classificada como BASE_CURTA (meio de semana) deve ter obrigatoriamente distância (distance_km) e duração (duration) equivalentes a no máximo 80% da distância e duração prescritas para a BASE_LONGA da mesma semana ")
+                .append("(mesmo que o Nível calculado do dia de meio de semana tenha volume maior no JSON do MongoDB, reduza a distância e a duração da BASE_CURTA para respeitar o teto de 80% da BASE_LONGA, mantendo as zonas de FC e o foco técnico do nível). ")
+                .append("Quando o atleta escolher apenas 2 dias na semana, posicione o treino de intensidade no meio de semana e a BASE_LONGA no fim de semana.\n\n");
+
         for (int i = 0; i < diasConfigurados.size(); i++) {
             DayOfWeek dia = diasConfigurados.get(i);
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
-            int cenarioDia = (i % 2 == 1) ? 2 : 1;
+            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.cenario;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
-            String descCenario = (cenarioDia == 2)
-                    ? "CENÁRIO 2 (Intensificação / Tiros / VO2máx)"
-                    : "CENÁRIO 1 (Rodagem Leve / Base Aeróbica / Z2)";
-            sb.append((i + 1)).append(". ").append(dia).append(" (").append(dataDia)
-                    .append("): Prescrever ").append(descCenario)
-                    .append(" no NÍVEL ").append(nivelDia)
-                    .append(String.format(" (Média EI últimos 5 treinos do dia: %.3f).\n", mediaDia));
+
+            sb.append((i + 1)).append(". ").append(dia).append(" (").append(dataDia).append(") — ")
+                    .append(papelDia.descricao)
+                    .append(" | Cenário: ").append(cenarioDia)
+                    .append(" | Nível Calculado: ").append(nivelDia)
+                    .append(String.format(" | Média EI do Dia (até 5 treinos): %.3f\n", mediaDia));
         }
         sb.append("\n");
 
         sb.append("--- DIAS DE TREINO SELECIONADOS PELO ATLETA ---\n");
-        for (DayOfWeek dia : diasSelecionados) {
-            LocalDate dataDia = hoje.with(dia);
+        for (DayOfWeek dia : diasConfigurados) {
+            LocalDate dataDia = inicioSemanaAlvo.with(dia);
             sb.append("- ").append(dia).append(" (").append(dataDia).append(")\n");
         }
-        sb.append("INSTRUÇÃO DE DIAS: Gere um bloco <prescription> com <scheduled_date> correspondente a cada dia listado acima (respeitando a quantidade e os dias escolhidos pelo atleta, com o nível adequado ao estímulo de cada sessão).\n\n");
+        sb.append("INSTRUÇÃO DE DIAS: Gere um bloco <prescription> com <scheduled_date> correspondente a cada dia listado acima (respeitando a quantidade e os dias escolhidos pelo atleta, com o papel, volume e nível adequados a cada sessão).\n\n");
 
         if (user.getWeeklyFrequency() != null) {
             sb.append("LIMITE DE FREQUÊNCIA DO ATLETA: O atleta informou disponibilidade máxima de ")
@@ -332,10 +407,10 @@ public class WeeklyPlannerService {
 
         sb.append("  <weekly_overview>[Faça um breve balanço de 3 a 5 linhas analisando a consistência, eficiência e volume do atleta na semana anterior baseado nos treinos do MySQL.]</weekly_overview>\n\n");
 
-        for (int i = 0; i < diasConfigurados.size(); i++) {
-            DayOfWeek dia = diasConfigurados.get(i);
-            LocalDate dataDia = hoje.with(dia);
-            int cenarioDia = (i % 2 == 1) ? 2 : 1;
+        for (DayOfWeek dia : diasConfigurados) {
+            LocalDate dataDia = inicioSemanaAlvo.with(dia);
+            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.cenario;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
 
             sb.append("  <prescription>\n");
@@ -346,7 +421,7 @@ public class WeeklyPlannerService {
             sb.append("    <intensity>[Faixas de FC e Zonas conforme MongoDB]</intensity>\n");
             sb.append("    <focus>[Foco técnico do nível no MongoDB]</focus>\n");
             sb.append("    <method>[Descrição detalhada do método conforme MongoDB]</method>\n");
-            sb.append("    <justification>[Justificativa fisiológica da escolha]</justification>\n");
+            sb.append("    <justification>[Análise do posicionamento/progressão pela média de EI do dia frente ao MongoDB e justificativa fisiológica]</justification>\n");
             sb.append("    <target_scenario>").append(cenarioDia).append("</target_scenario>\n");
             sb.append("    <target_level>").append(nivelDia).append("</target_level>\n");
             sb.append("  </prescription>\n\n");

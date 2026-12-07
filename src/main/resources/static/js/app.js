@@ -20,9 +20,92 @@ function atualizarCamposZona() {
   if (camposFormulaEl) camposFormulaEl.style.display = isExam ? "none" : "block";
   if (camposExameEl) camposExameEl.style.display = isExam ? "block" : "none";
 }
+const MAPA_DIA_PT_EN = {
+  "SEGUNDA": "MONDAY",
+  "SEGUNDA-FEIRA": "MONDAY",
+  "MONDAY": "MONDAY",
+  "TERÇA": "TUESDAY",
+  "TERCA": "TUESDAY",
+  "TERÇA-FEIRA": "TUESDAY",
+  "TERCA-FEIRA": "TUESDAY",
+  "TUESDAY": "TUESDAY",
+  "QUARTA": "WEDNESDAY",
+  "QUARTA-FEIRA": "WEDNESDAY",
+  "WEDNESDAY": "WEDNESDAY",
+  "QUINTA": "THURSDAY",
+  "QUINTA-FEIRA": "THURSDAY",
+  "THURSDAY": "THURSDAY",
+  "SEXTA": "FRIDAY",
+  "SEXTA-FEIRA": "FRIDAY",
+  "FRIDAY": "FRIDAY",
+  "SÁBADO": "SATURDAY",
+  "SABADO": "SATURDAY",
+  "SATURDAY": "SATURDAY",
+  "DOMINGO": "SUNDAY",
+  "SUNDAY": "SUNDAY"
+};
+
+function normalizarDiaSemana(valor) {
+  if (!valor) return null;
+  return MAPA_DIA_PT_EN[String(valor).trim().toUpperCase()] || null;
+}
+
+function preencherFrequenciaEDias(user) {
+  if (!user) return;
+  const freqEl = document.getElementById("select-weekly-frequency");
+  if (freqEl && user.weeklyFrequency != null) {
+    freqEl.value = String(user.weeklyFrequency);
+  }
+
+  const diasSet = new Set();
+  if (typeof user.trainingDays === "string" && user.trainingDays.trim()) {
+    user.trainingDays.split(",").forEach((item) => {
+      const norm = normalizarDiaSemana(item);
+      if (norm) diasSet.add(norm);
+    });
+  }
+
+  document.querySelectorAll('input[name="trainingDay"]').forEach((cb) => {
+    cb.checked = diasSet.has(cb.value);
+  });
+}
+
+const btnSalvarDiasEl = document.getElementById("btn-salvar-dias-treino");
+if (btnSalvarDiasEl) {
+  btnSalvarDiasEl.addEventListener("click", async () => {
+    const statusDiasEl = document.getElementById("status-salvar-dias-treino");
+    const freqEl = document.getElementById("select-weekly-frequency");
+    const diasMarcados = Array.from(document.querySelectorAll('input[name="trainingDay"]:checked'))
+      .map((cb) => cb.value);
+
+    const payload = {
+      weeklyFrequency: freqEl ? Number(freqEl.value) : 3,
+      trainingDays: diasMarcados.join(",")
+    };
+
+    if (statusDiasEl) statusDiasEl.textContent = "Salvando frequência e dias...";
+    try {
+      const resp = await fetch("/api/me", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) {
+        if (statusDiasEl) statusDiasEl.textContent = `Erro ao salvar frequência e dias (status ${resp.status}).`;
+        return;
+      }
+      if (statusDiasEl) statusDiasEl.textContent = "Frequência e dias salvos com sucesso.";
+      await carregarPerfil();
+    } catch (err) {
+      if (statusDiasEl) statusDiasEl.textContent = "Erro ao salvar frequência e dias: " + err.message;
+    }
+  });
+}
 
 function preencherFormularioPerfil(user) {
   if (!user) return;
+  preencherFrequenciaEDias(user);
 
   const nameEl = document.getElementById("input-name");
   const birthDateEl = document.getElementById("input-birth-date");
