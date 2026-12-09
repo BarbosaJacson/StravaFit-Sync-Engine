@@ -364,7 +364,15 @@ public class SecurityConfig {
                         .ignoringRequestMatchers("/api/strava/webhook/**", "/api/**")
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/strava/webhook/**", "/api/v1/debug/health").permitAll()
+                        .requestMatchers(
+                                "/",
+                                "/index.html",
+                                "/css/**",
+                                "/js/**",
+                                "/images/**",
+                                "/api/strava/webhook/**",
+                                "/api/v1/debug/health"
+                        ).permitAll()
                         .anyRequest().authenticated()
                 )
                 .oauth2Login(oauth2 -> oauth2
@@ -551,6 +559,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -589,6 +598,7 @@ public class StravaWebhookController {
     /**
      * Recebimento de Eventos (POST) - Chamado quando vocÃª salva uma atividade.
      */
+
     @PostMapping
     public ResponseEntity<Void> handleStravaEvent(@RequestBody Map<String, Object> payload) {
         log.info("[WEBHOOK] Evento recebido: {}", payload);
@@ -3728,17 +3738,21 @@ package jackson.stravafit.service;
 
 import jackson.stravafit.model.Gender;
 import jackson.stravafit.model.GoalCategory;
-import org.springframework.beans.factory.annotation.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.bson.Document;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
+
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import org.springframework.data.mongodb.core.query.Query;
+
 
 @Slf4j
 @Service
@@ -3769,7 +3783,19 @@ public class KnowledgeService {
             String collectionName = baseCollectionName + suffix;
             log.info("[MONGO] Buscando documentos de inteligÃªncia na coleÃ§Ã£o '{}'...", collectionName);
 
-            List<Document> documentos = mongoTemplate.findAll(Document.class, collectionName);
+            String profileId = (activeGender == Gender.FEMALE) ? "atleta_profile_female" : "atleta_profile_male";
+            GoalCategory goalCategory = null; // ou receba GoalCategory goalCategory na assinatura do mÃ©todo
+
+            Criteria criterioPerfil = Criteria.where("_id").is(profileId);
+            Criteria criterioFinal = (goalCategory != null)
+                    ? new Criteria().orOperator(
+                    criterioPerfil,
+                    Criteria.where("goalCategory").is(goalCategory.name())
+            )
+                    : criterioPerfil;
+
+            Query query = new Query(criterioFinal);
+            List<Document> documentos = mongoTemplate.find(query, Document.class, collectionName);
 
             if (documentos.isEmpty()) {
                 log.warn("[MONGO] Nenhum documento foi encontrado na coleÃ§Ã£o '{}'.", collectionName);
@@ -3781,7 +3807,11 @@ public class KnowledgeService {
                     .append(collectionName.toUpperCase())
                     .append(") ---\n\n");
 
+            Predicate<Document> filtroDocumentos = doc -> true;
+
             String jsonUnificado = documentos.stream()
+                    .filter(Objects::nonNull)
+                    .filter(filtroDocumentos)
                     .map(Document::toJson)
                     .collect(Collectors.joining("\n\n"));
 
@@ -4025,43 +4055,24 @@ ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jacks
 ==========================================
 package jackson.stravafit.service;
 
-import jackson.stravafit.client.TelegramClient;
-import jackson.stravafit.model.ActivityEntity;
-import jackson.stravafit.model.StravaActivity;
-import jackson.stravafit.model.TokenResponse;
 import jackson.stravafit.model.UserEntity;
-import jackson.stravafit.repository.ActivityRepository;
 import jackson.stravafit.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.HttpClientErrorException;
 
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class SyncScheduler {
 
-    private final ActivityService activityService;
-    private final StravaAuthService authService;
-    private final InsightService insightService;
-    private final TelegramClient telegramClient;
-    private final ActivityRepository activityRepository;
     private final UserRepository userRepository;
-
-    private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
+    private final UserSyncProcessor userSyncProcessor; // Novo processador assÃ­ncrono injetado
 
     @Value("${strava.auto-start:false}")
     private boolean autoStart;
@@ -4076,7 +4087,6 @@ public class SyncScheduler {
         }
     }
 
-    @Async
     public void executarSincronizacao() {
         log.info("\n=== [MOTOR] SincronizaÃ§Ã£o sob demanda iniciada ===");
         List<UserEntity> usuarios = userRepository.findAll().stream()
@@ -4089,188 +4099,19 @@ public class SyncScheduler {
         }
 
         for (UserEntity user : usuarios) {
-            sincronizarUsuario(user);
+            // Delega para processar de forma totalmente assÃ­ncrona em background
+            userSyncProcessor.processarSincronizacaoAssincrona(user);
         }
     }
 
-    @Async
     public void executarSincronizacaoPorAtleta(Long stravaAthleteId) {
         log.info("\n=== [MOTOR] SincronizaÃ§Ã£o por Webhook para atleta Strava ID: {} ===", stravaAthleteId);
         userRepository.findByStravaAthleteId(stravaAthleteId)
                 .ifPresentOrElse(
-                        this::sincronizarUsuario,
+                        // Delega para processar de forma totalmente assÃ­ncrona em background
+                        userSyncProcessor::processarSincronizacaoAssincrona,
                         () -> log.warn("[WEBHOOK] Nenhum usuÃ¡rio cadastrado com stravaAthleteId: {}", stravaAthleteId)
                 );
-    }
-
-    private void sincronizarUsuario(UserEntity user) {
-        try {
-            ActivityService.ActivityPageResponse response =
-                    activityService.getActivitiesWithHeartRate(user.getStravaAccessToken(), 1);
-
-            if (response.activities().isEmpty()) {
-                log.info("   [STRAVA] Nenhuma atividade compatÃ­vel encontrada para {}. Encerrando execuÃ§Ã£o.", user.getName());
-                return;
-            }
-
-            List<StravaActivity> atividadesElegiveis = response.activities().stream()
-                    .filter(act -> isModalidadePermitida(act.getSportType()))
-                    .toList();
-
-            if (atividadesElegiveis.isEmpty()) {
-                log.info("   [STRAVA] Atividade fora das modalidades permitidas (Run/Walk/TrailRun) para {}. Interrompendo fluxo.", user.getName());
-                return;
-            }
-
-            List<StravaActivity> atividadesOrdenadas = atividadesElegiveis.stream()
-                    .sorted(Comparator.comparing(
-                            act -> parseDate(act.getStartDateLocal()),
-                            Comparator.nullsLast(Comparator.reverseOrder())
-                    ))
-                    .toList();
-
-            Optional<StravaActivity> treinoPendente = atividadesOrdenadas.stream()
-                    .filter(activity -> {
-                        if (!isActivityRecent(activity.getStartDateLocal(), 30)) {
-                            return false;
-                        }
-                        Optional<ActivityEntity> entityOpt = activityRepository.findById(activity.getId());
-                        if (entityOpt.isEmpty()) {
-                            return true;
-                        }
-                        ActivityEntity entity = entityOpt.get();
-                        return !isValidInsight(entity.getGeminiInsight());
-                    })
-                    .findFirst();
-
-            if (treinoPendente.isPresent()) {
-                StravaActivity activity = treinoPendente.get();
-                log.info("-> NOVO TREINO DETECTADO PARA ANÃLISE: {} (ID: {}) | Atleta: {}", activity.getName(), activity.getId(), user.getName());
-                processarEEnviar(user, activity);
-            } else {
-                log.info("-> Nenhum treino novo pendente para {}. Verificando Ãºltimo insight elegÃ­vel...", user.getName());
-                enviarLembreteUltimoInsight(user);
-            }
-
-        } catch (HttpClientErrorException.Unauthorized e) {
-            if (renovarToken(user)) {
-                sincronizarUsuario(user);
-            } else {
-                log.error("ERRO CRÃTICO: Falha na renovaÃ§Ã£o do token para {}. SincronizaÃ§Ã£o abortada.", user.getName());
-            }
-        } catch (Exception e) {
-            log.error("ERRO NA SINCRONIZAÃ‡ÃƒO de {}: {}", user.getName(), e.getMessage());
-        }
-    }
-
-    private void processarEEnviar(UserEntity user, StravaActivity activity) {
-        try {
-            if (!isModalidadePermitida(activity.getSportType())) {
-                log.info("   [STRAVA] Atividade {} (tipo: {}) nÃ£o Ã© Run/Walk/TrailRun. Interrompendo processamento.",
-                        activity.getId(), activity.getSportType());
-                return;
-            }
-
-            Integer hrMax = user.getHrMax();
-            Integer hrResting = user.getHrResting();
-            String hrZoneSource = user.getHrZoneSource();
-            Integer lv1 = user.getZ2MaxBpm();
-            Integer lv2 = user.getZ4MaxBpm();
-
-            List<StravaActivity.ActivityStream> streams =
-                    activityService.getActivityStreams(user.getStravaAccessToken(), activity.getId());
-
-            List<StravaActivity.MinuteAnalysis> minuteAnalysis =
-                    activityService.aggregateStreamsByMinute(streams, null, hrZoneSource, lv1, lv2, hrMax, hrResting);
-
-            String insight = insightService.getActivityInsight(activity, minuteAnalysis);
-
-            String zonaDominante = activityService.calculateDominantZoneSummary(
-                    activityService.getHeartRateStream(streams), hrZoneSource, lv1, lv2, hrMax, hrResting);
-
-            if (isValidInsight(insight)) {
-                telegramClient.sendMessage("NOVO TREINO ANALISADO: " + activity.getName() + "\n\n" + insight);
-                activityService.saveActivity(user, activity, minuteAnalysis, zonaDominante, insight);
-                log.info("   [TELEGRAM] AnÃ¡lise do novo treino enviada.");
-            } else {
-                log.warn("   [GEMINI] Falha temporÃ¡ria. Atividade salva sem insight.");
-                activityService.saveActivity(user, activity, minuteAnalysis, zonaDominante, null);
-            }
-        } catch (Exception e) {
-            log.error("Erro ao processar e enviar atividade {}: {}", activity.getId(), e.getMessage(), e);
-        }
-    }
-
-    private void enviarLembreteUltimoInsight(UserEntity user) {
-        activityRepository.findTopByUserIdOrderByStartDateDesc(user.getId()).ifPresentOrElse(activity -> {
-            String type = activity.getSportType();
-            if (isModalidadePermitida(type) && isValidInsight(activity.getGeminiInsight())) {
-                String lembrete = "RELEMBRANDO ÃšLTIMO TREINO: " + activity.getName() + "\n\n" + activity.getGeminiInsight();
-                telegramClient.sendMessage(lembrete);
-                log.info("   [TELEGRAM] Fallback executado para {}: Ãšltimo insight reenviado.", user.getName());
-            } else {
-                log.info("   [FALLBACK] Ãšltima atividade de {} (tipo: {}) nÃ£o elegÃ­vel para reenvio de insight.",
-                        user.getName(), type);
-            }
-        }, () -> log.warn("   [FALLBACK] Nenhum treino encontrado no banco para {}.", user.getName()));
-    }
-
-    private boolean isModalidadePermitida(String sportType) {
-        return "Run".equalsIgnoreCase(sportType)
-                || "Walk".equalsIgnoreCase(sportType)
-                || "TrailRun".equalsIgnoreCase(sportType);
-    }
-
-    private boolean isActivityRecent(String dateStr, int maxDays) {
-        LocalDateTime activityDate = parseDate(dateStr);
-        if (activityDate.equals(LocalDateTime.MIN)) {
-            return false;
-        }
-        LocalDateTime cutoffDate = LocalDateTime.now().minusDays(maxDays);
-        return activityDate.isAfter(cutoffDate);
-    }
-
-    private boolean renovarToken(UserEntity user) {
-        try {
-            TokenResponse novoToken = authService.refreshToken(user.getStravaRefreshToken());
-            user.setStravaAccessToken(novoToken.getAccessToken());
-            if (novoToken.getRefreshToken() != null && !novoToken.getRefreshToken().isBlank()) {
-                user.setStravaRefreshToken(novoToken.getRefreshToken());
-            }
-            user.setStravaTokenExpiresAt(novoToken.getExpiresAt());
-            userRepository.save(user);
-            log.info("Token Strava renovado e salvo no MySQL para {}.", user.getName());
-            return true;
-        } catch (Exception e) {
-            log.error("ERRO CRÃTICO na renovaÃ§Ã£o do token de {}: {}", user.getName(), e.getMessage());
-            return false;
-        }
-    }
-
-    private boolean isValidInsight(String insight) {
-        return insight != null && !insight.isEmpty() && !insight.startsWith("Erro");
-    }
-
-    private LocalDateTime parseDate(String dateStr) {
-        if (dateStr == null || dateStr.isBlank()) {
-            return LocalDateTime.MIN;
-        }
-        try {
-            String normalized = dateStr.replace("Z", "");
-
-            boolean hasOffset = normalized.contains("+") ||
-                    (normalized.lastIndexOf("-") > 10);
-
-            if (hasOffset) {
-                return OffsetDateTime.parse(dateStr)
-                        .atZoneSameInstant(ZONE_SP)
-                        .toLocalDateTime();
-            }
-            return LocalDateTime.parse(normalized, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
-        } catch (Exception e) {
-            log.warn("[SYNC-PARSER] Falha ao converter data '{}': {}", dateStr, e.getMessage());
-            return LocalDateTime.MIN;
-        }
     }
 }
 
@@ -4453,6 +4294,236 @@ public class UserGoalService {
 
 
 ==========================================
+ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jackson\stravafit\service\UserSyncProcessor.java
+==========================================
+package jackson.stravafit.service;
+
+import jackson.stravafit.client.TelegramClient;
+import jackson.stravafit.model.ActivityEntity;
+import jackson.stravafit.model.StravaActivity;
+import jackson.stravafit.model.TokenResponse;
+import jackson.stravafit.model.UserEntity;
+import jackson.stravafit.repository.ActivityRepository;
+import jackson.stravafit.repository.UserRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
+
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class UserSyncProcessor {
+
+    private final ActivityService activityService;
+    private final StravaAuthService authService;
+    private final InsightService insightService;
+    private final TelegramClient telegramClient;
+    private final ActivityRepository activityRepository;
+    private final UserRepository userRepository;
+
+
+    private static final Set<Long> ATIVIDADES_EM_PROCESSAMENTO = ConcurrentHashMap.newKeySet();
+    private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
+
+    /**
+     * Este mÃ©todo intercepta a execuÃ§Ã£o e garante que ela rode de fato
+     * em uma Thread assÃ­ncrona separada gerenciada pelo Spring.
+     */
+    @Async
+    public void processarSincronizacaoAssincrona(UserEntity user) {
+        log.info("[ASYNC-WORKER] Iniciando sincronizaÃ§Ã£o em background para o usuÃ¡rio: {}", user.getName());
+        sincronizarUsuario(user);
+    }
+
+    private void sincronizarUsuario(UserEntity user) {
+        try {
+            ActivityService.ActivityPageResponse response =
+                    activityService.getActivitiesWithHeartRate(user.getStravaAccessToken(), 1);
+
+            if (response.activities().isEmpty()) {
+                log.info("   [STRAVA] Nenhuma atividade compatÃ­vel encontrada para {}. Encerrando execuÃ§Ã£o.", user.getName());
+                return;
+            }
+
+            List<StravaActivity> atividadesElegiveis = response.activities().stream()
+                    .filter(act -> isModalidadePermitida(act.getSportType()))
+                    .toList();
+
+            // Se for Ciclismo, MusculaÃ§Ã£o, etc., encerra aqui!
+            // Como o token foi renovado apenas em memÃ³ria, nada foi salvo no MySQL atÃ© agora.
+            if (atividadesElegiveis.isEmpty()) {
+                log.info("   [STRAVA] Atividade fora das modalidades permitidas (Run/Walk/TrailRun) para {}. Interrompendo fluxo.", user.getName());
+                return;
+            }
+
+            List<StravaActivity> atividadesOrdenadas = atividadesElegiveis.stream()
+                    .sorted(Comparator.comparing(
+                            act -> parseDate(act.getStartDateLocal()),
+                            Comparator.nullsLast(Comparator.reverseOrder())
+                    ))
+                    .toList();
+
+            Optional<StravaActivity> treinoPendente = atividadesOrdenadas.stream()
+                    .filter(activity -> {
+                        if (!isActivityRecent(activity.getStartDateLocal(), 30)) {
+                            return false;
+                        }
+                        Optional<ActivityEntity> entityOpt = activityRepository.findById(activity.getId());
+                        if (entityOpt.isEmpty()) {
+                            return true;
+                        }
+                        ActivityEntity entity = entityOpt.get();
+                        return !isValidInsight(entity.getGeminiInsight());
+                    })
+                    .findFirst();
+
+            if (treinoPendente.isPresent()) {
+                StravaActivity activity = treinoPendente.get();
+                log.info("-> NOVO TREINO DETECTADO PARA ANÃLISE: {} (ID: {}) | Atleta: {}", activity.getName(), activity.getId(), user.getName());
+
+                // ==========================================
+                // MOMENTO DA GRAVAÃ‡ÃƒO NO MYSQL:
+                // SÃ³ salvamos o token renovado no banco agora, pois sabemos que o treino Ã© vÃ¡lido e serÃ¡ processado!
+                userRepository.save(user);
+                log.info("[MySQL] Token atualizado e persistido com sucesso para o usuÃ¡rio {}.", user.getName());
+                // ==========================================
+
+                processarEEnviar(user, activity);
+            } else {
+                log.info("-> Nenhum treino novo pendente para {}. Finalizando sincronizaÃ§Ã£o...", user.getName());
+            }
+
+        } catch (HttpClientErrorException.Unauthorized e) {
+            // Tenta renovar apenas na memÃ³ria e repete o processo
+            if (renovarTokenEmMemoria(user)) {
+                sincronizarUsuario(user);
+            } else {
+                log.error("ERRO CRÃTICO: Falha na renovaÃ§Ã£o do token para {}. SincronizaÃ§Ã£o abortada.", user.getName());
+            }
+        } catch (Exception e) {
+            log.error("ERRO NA SINCRONIZAÃ‡ÃƒO de {}: {}", user.getName(), e.getMessage());
+        }
+    }
+
+    private void processarEEnviar(UserEntity user, StravaActivity activity) {
+        // Tenta adicionar o ID da atividade no Set.
+        // Se o .add() retornar FALSE, significa que outra Thread jÃ¡ estÃ¡ processando esse treino agora!
+        if (!ATIVIDADES_EM_PROCESSAMENTO.add(activity.getId())) {
+            log.warn("   [DUPLICIDADE] A atividade {} jÃ¡ estÃ¡ sendo processada por outra thread ativa. Abortando execuÃ§Ã£o duplicada.", activity.getId());
+            return;
+        }
+
+        try {
+            Integer hrMax = user.getHrMax();
+            Integer hrResting = user.getHrResting();
+            String hrZoneSource = user.getHrZoneSource();
+            Integer lv1 = user.getZ2MaxBpm();
+            Integer lv2 = user.getZ4MaxBpm();
+
+            List<StravaActivity.ActivityStream> streams =
+                    activityService.getActivityStreams(user.getStravaAccessToken(), activity.getId());
+
+            List<StravaActivity.MinuteAnalysis> minuteAnalysis =
+                    activityService.aggregateStreamsByMinute(streams, null, hrZoneSource, lv1, lv2, hrMax, hrResting);
+
+            String insight = insightService.getActivityInsight(activity, minuteAnalysis);
+
+            String zonaDominante = activityService.calculateDominantZoneSummary(
+                    activityService.getHeartRateStream(streams), hrZoneSource, lv1, lv2, hrMax, hrResting);
+
+            if (isValidInsight(insight)) {
+                telegramClient.sendMessage("NOVO TREINO ANALISADO: " + activity.getName() + "\n\n" + insight);
+                activityService.saveActivity(user, activity, minuteAnalysis, zonaDominante, insight);
+                log.info("   [TELEGRAM] AnÃ¡lise do novo treino enviada.");
+            } else {
+                log.warn("   [GEMINI] Falha temporÃ¡ria. Atividade salva sem insight.");
+                activityService.saveActivity(user, activity, minuteAnalysis, zonaDominante, null);
+            }
+        } catch (Exception e) {
+            log.error("Erro ao processar e enviar atividade {}: {}", activity.getId(), e.getMessage(), e);
+        } finally {
+            // MUITO IMPORTANTE: Garante que ao terminar (com sucesso ou erro), o ID Ã© removido da trava
+            ATIVIDADES_EM_PROCESSAMENTO.remove(activity.getId());
+        }
+    }
+
+    private boolean isModalidadePermitida(String sportType) {
+        return "Run".equalsIgnoreCase(sportType)
+                || "Walk".equalsIgnoreCase(sportType)
+                || "TrailRun".equalsIgnoreCase(sportType);
+    }
+
+    private boolean isActivityRecent(String dateStr, int maxDays) {
+        LocalDateTime activityDate = parseDate(dateStr);
+        if (activityDate.equals(LocalDateTime.MIN)) {
+            return false;
+        }
+        LocalDateTime cutoffDate = LocalDateTime.now().minusDays(maxDays);
+        return activityDate.isAfter(cutoffDate);
+    }
+
+    private boolean renovarTokenEmMemoria(UserEntity user) {
+        try {
+            // Busca o novo token na API do Strava
+            TokenResponse novoToken = authService.refreshToken(user.getStravaRefreshToken());
+
+            // Atualiza as propriedades APENAS no objeto em memÃ³ria (Java)
+            user.setStravaAccessToken(novoToken.getAccessToken());
+            if (novoToken.getRefreshToken() != null && !novoToken.getRefreshToken().isBlank()) {
+                user.setStravaRefreshToken(novoToken.getRefreshToken());
+            }
+            user.setStravaTokenExpiresAt(novoToken.getExpiresAt());
+
+            log.info("[MEMÃ“RIA] Token Strava renovado apenas em memÃ³ria para {}.", user.getName());
+            return true;
+        } catch (Exception e) {
+            log.error("ERRO CRÃTICO na renovaÃ§Ã£o do token de {}: {}", user.getName(), e.getMessage());
+            return false;
+        }
+    }
+
+
+    private boolean isValidInsight(String insight) {
+        return insight != null && !insight.isEmpty() && !insight.startsWith("Erro");
+    }
+
+    private LocalDateTime parseDate(String dateStr) {
+        if (dateStr == null || dateStr.isBlank()) {
+            return LocalDateTime.MIN;
+        }
+        try {
+            String normalized = dateStr.replace("Z", "");
+
+            boolean hasOffset = normalized.contains("+") ||
+                    (normalized.lastIndexOf("-") > 10);
+
+            if (hasOffset) {
+                return OffsetDateTime.parse(dateStr)
+                        .atZoneSameInstant(ZONE_SP)
+                        .toLocalDateTime();
+            }
+            return LocalDateTime.parse(normalized, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        } catch (Exception e) {
+            log.warn("[SYNC-PARSER] Falha ao converter data '{}': {}", dateStr, e.getMessage());
+            return LocalDateTime.MIN;
+        }
+    }
+}
+
+
+==========================================
 ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jackson\stravafit\service\WeeklyPlannerService.java
 ==========================================
 package jackson.stravafit.service;
@@ -4469,11 +4540,16 @@ import jackson.stravafit.repository.UserRepository;
 import jackson.stravafit.repository.WorkoutPrescriptionRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.*;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.Period;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -4499,21 +4575,34 @@ public class WeeklyPlannerService {
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
+    public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
+
+    private enum TipoSessaoSemanal {
+        BASE_CURTA(1, "Base Curta / CenÃ¡rio 1 (Meio de Semana)"),
+        INTENSIDADE_TIROS(2, "Tiros / Intensidade / CenÃ¡rio 2 (Meio de Semana)"),
+        BASE_LONGA(1, "Base Longa / LongÃ£o / CenÃ¡rio 1 (Fim de Semana)");
+
+        final int cenario;
+        final String descricao;
+
+        TipoSessaoSemanal(int cenario, String descricao) {
+            this.cenario = cenario;
+            this.descricao = descricao;
+        }
+    }
+
     @Transactional
     public void gerenciarPlanejamentoSemanalParaUsuario(UserEntity user) {
         log.info("[WEEKLY PLANNER] Gerando planejamento semanal para o atleta: {} (ID: {})", user.getName(), user.getId());
         try {
             List<ActivitySummaryEntity> treinosAnteriores = buscarTreinosSemanaAnterior(user.getId());
-
             String respostaIA = gerarPrescricaoSemanalIA(user, treinosAnteriores);
-
             processarESalvarPrescricoes(respostaIA, user);
             log.info("[WEEKLY PLANNER] Planejamento semanal concluÃ­do para {}.", user.getName());
         } catch (Exception e) {
             log.error("[WEEKLY PLANNER] Erro crÃ­tico ao gerar planejamento semanal para {}: {}", user.getName(), e.getMessage(), e);
         }
     }
-    public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
 
     @Transactional
     public SolicitacaoPlanejamentoResult solicitarPlanejamentoSemanalUsuario(UserEntity user) {
@@ -4522,7 +4611,7 @@ public class WeeklyPlannerService {
         }
 
         ZonedDateTime agoraSp = ZonedDateTime.now(ZONE_SP);
-        if (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY && agoraSp.toLocalTime().isBefore(java.time.LocalTime.of(16, 0))) {
+        if (agoraSp.getDayOfWeek() == DayOfWeek.SUNDAY && agoraSp.toLocalTime().isBefore(LocalTime.of(16, 0))) {
             return new SolicitacaoPlanejamentoResult(
                     false,
                     "A solicitaÃ§Ã£o da programaÃ§Ã£o da prÃ³xima semana abre hoje (domingo) Ã s 16:00."
@@ -4559,17 +4648,54 @@ public class WeeklyPlannerService {
                 ? hoje.atTime(15, 59, 59)
                 : hoje.atTime(23, 59, 59);
 
-
         log.info("[WEEKLY PLANNER] Buscando treinos da semana entre {} e {} para userId={}", inicioSemana, fimSemana, userId);
 
         return activitySummaryRepository.findByUserIdAndStartDateBetweenOrderByStartDateAsc(userId, inicioSemana, fimSemana);
     }
 
+    private Map<DayOfWeek, TipoSessaoSemanal> mapearPapeisDosDias(List<DayOfWeek> diasConfigurados) {
+        Map<DayOfWeek, TipoSessaoSemanal> mapa = new LinkedHashMap<>();
+        List<DayOfWeek> diasUteis = diasConfigurados.stream()
+                .filter(d -> d != DayOfWeek.SATURDAY && d != DayOfWeek.SUNDAY)
+                .toList();
+        List<DayOfWeek> fimDeSemana = diasConfigurados.stream()
+                .filter(d -> d == DayOfWeek.SATURDAY || d == DayOfWeek.SUNDAY)
+                .toList();
+
+        // Fim de semana: prioriza Base Longa (longÃ£o)
+        for (int i = 0; i < fimDeSemana.size(); i++) {
+            DayOfWeek diaFds = fimDeSemana.get(i);
+            mapa.put(diaFds, i == 0 ? TipoSessaoSemanal.BASE_LONGA : TipoSessaoSemanal.BASE_CURTA);
+        }
+
+        // Meio de semana:
+        // - Se houver apenas 1 dia Ãºtil (ex.: 2 treinos na semana = 1 meio + 1 fds), prioriza Intensidade/Tiros
+        // - Se houver 2+ dias Ãºteis, alterna Base Curta e Intensidade/Tiros (e assume Base Longa se nÃ£o houver fds)
+        for (int i = 0; i < diasUteis.size(); i++) {
+            DayOfWeek diaUtil = diasUteis.get(i);
+            if (diasUteis.size() == 1) {
+                mapa.put(diaUtil, TipoSessaoSemanal.INTENSIDADE_TIROS);
+            } else if (fimDeSemana.isEmpty() && i == diasUteis.size() - 1) {
+                mapa.put(diaUtil, TipoSessaoSemanal.BASE_LONGA);
+            } else {
+                mapa.put(diaUtil, (i % 2 == 1) ? TipoSessaoSemanal.INTENSIDADE_TIROS : TipoSessaoSemanal.BASE_CURTA);
+            }
+        }
+
+        Map<DayOfWeek, TipoSessaoSemanal> ordenado = new LinkedHashMap<>();
+        for (DayOfWeek d : diasConfigurados) {
+            ordenado.put(d, mapa.getOrDefault(d, TipoSessaoSemanal.BASE_CURTA));
+        }
+        return ordenado;
+    }
+
     private int determinarNivelPorEI(double mediaEI, String gender, String goalCategory, int cenario) {
+        int nivelMaximo = (cenario == 2) ? 10 : 12;
         double[] cortes = obterCortesNivel(gender, goalCategory, cenario);
+
         for (int i = cortes.length - 1; i >= 0; i--) {
             if (mediaEI >= cortes[i]) {
-                return i + 2; // cortes[0] -> nÃ­vel 2, ..., cortes[10] -> nÃ­vel 12
+                return Math.min(nivelMaximo, i + 2);
             }
         }
         return 1;
@@ -4579,21 +4705,22 @@ public class WeeklyPlannerService {
         boolean isFemale = "FEMALE".equalsIgnoreCase(gender);
         String goal = goalCategory != null ? goalCategory.trim().toUpperCase() : "ROUTINE_CONSISTENCY";
 
-        // Cortes mÃ­nimos de mediaEI para atingir os nÃ­veis 2 atÃ© 12 (nÃ­vel 1 Ã© o padrÃ£o abaixo de cortes[0])
         if (isFemale && "ROUTINE_CONSISTENCY".equals(goal) && cenario == 1) {
-            return new double[]{0.98, 1.00, 1.02, 1.03, 1.04, 1.06, 1.07, 1.09, 1.10, 1.11, 1.13};
+            return new double[]{0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.11, 1.13};
         }
         if (isFemale && "CARDIO_LONGEVITY".equals(goal) && cenario == 1) {
-            return new double[]{1.01, 1.03, 1.05, 1.07, 1.08, 1.10, 1.12, 1.13, 1.15, 1.17, 1.19};
+            return new double[]{1.01, 1.03, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
         }
         if (isFemale && "HIGH_PERFORMANCE".equals(goal) && cenario == 1) {
-            return new double[]{1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.14, 1.16, 1.17, 1.19};
+            return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
         }
         if (isFemale && cenario == 2) {
-            return new double[]{1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.14, 1.16, 1.17, 1.19};
+            return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
         }
-        // PadrÃ£o masculino / fallback alinhado Ã  escala 1.00 -> 1.20
-        return new double[]{1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 1.14, 1.16, 1.18, 1.20};
+        if ("HIGH_PERFORMANCE".equals(goal) && cenario == 2) {
+            return new double[]{1.05, 1.07, 1.09, 1.12, 1.14, 1.16, 1.18, 1.20, 1.21};
+        }
+        return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.20};
     }
 
     private double calcularMediaEIDosUltimos5Dias(
@@ -4625,7 +4752,6 @@ public class WeeklyPlannerService {
         if (frequenciaSemanal != null && frequenciaSemanal > 0 && diasConfigurados.size() > frequenciaSemanal) {
             diasConfigurados = diasConfigurados.subList(0, frequenciaSemanal);
         }
-        List<DayOfWeek> diasSelecionados = diasConfigurados;
 
         List<ActivitySummaryEntity> listaTiros = activitySummaryRepository
                 .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(user.getId(), 2);
@@ -4638,12 +4764,13 @@ public class WeeklyPlannerService {
                 .map(g -> g.getCategory() != null ? g.getCategory().name() : "ROUTINE_CONSISTENCY")
                 .orElse("ROUTINE_CONSISTENCY");
 
+        Map<DayOfWeek, TipoSessaoSemanal> papeisPorDia = mapearPapeisDosDias(diasConfigurados);
         Map<DayOfWeek, Double> mediasEIPorDia = new LinkedHashMap<>();
         Map<DayOfWeek, Integer> niveisPorDia = new LinkedHashMap<>();
 
-        for (int i = 0; i < diasConfigurados.size(); i++) {
-            DayOfWeek dia = diasConfigurados.get(i);
-            int cenarioDia = (i % 2 == 1) ? 2 : 1;
+        for (DayOfWeek dia : diasConfigurados) {
+            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.cenario;
             List<ActivitySummaryEntity> baseHistorico = (cenarioDia == 2) ? listaTiros : listaCenario1;
             double mediaDia = calcularMediaEIDosUltimos5Dias(baseHistorico, dia);
             int nivelDia = determinarNivelPorEI(mediaDia, gender, goalCategory, cenarioDia);
@@ -4674,7 +4801,9 @@ public class WeeklyPlannerService {
         sb.append("REGRA MANDATÃ“RIA DE FORMATAÃ‡ÃƒO: GERE O CONTEÃšDO DOS CAMPOS UTILIZANDO APENAS TEXTO PURO. Ã‰ ESTRITAMENTE PROIBIDO O USO DE MARKDOWN (COMO ASTERISCOS, NEGRITO, HASHTAGS OU NEGRITOS DUPLOS) DENTRO DAS TAGS XML.\n\n");
 
         sb.append("TOM DE VOZ E EMPATIA:\n");
-        sb.append("Seja extremamente amigÃ¡vel, prÃ³ximo e encorajador. Fale diretamente com o atleta chamando-o pelo primeiro nome (").append(user.getName()).append("). Mantenha uma postura de parceiro tÃ©cnico que vibra com o progresso do atleta.\n\n");
+        sb.append("Seja extremamente amigÃ¡vel, prÃ³ximo e encorajador. Fale diretamente com o atleta chamando-o pelo primeiro nome (")
+                .append(user.getName())
+                .append("). Mantenha uma postura de parceiro tÃ©cnico que vibra com o progresso do atleta.\n\n");
 
         if (scientificContext != null && !scientificContext.isBlank()) {
             sb.append("--- BASE DE CONHECIMENTO CIENTÃFICO E DIRETRIZES DE PRESCRIÃ‡ÃƒO (MONGODB) ---\n");
@@ -4751,29 +4880,46 @@ public class WeeklyPlannerService {
         }
         sb.append("\n");
 
-        sb.append("--- DIRETRIZES DE CENÃRIO E NÃVEIS OBRIGATÃ“RIOS DO SISTEMA ---\n");
+        sb.append("--- DIRETRIZES DE CENÃRIO, MÃ‰DIA DE EI E POSICIONAMENTO DE NÃVEL POR DIA ---\n");
+        sb.append("INSTRUÃ‡ÃƒO DE ANÃLISE DO EI E PROGRESSÃƒO (MONGODB): Para cada dia listado abaixo, utilize a MÃ©dia de Efficiency Index (EI) acumulada das Ãºltimas atÃ© 5 sessÃµes daquele dia especÃ­fico e o NÃ­vel Calculado para comparar com o documento JSON correspondente no MongoDB (objetivo e gÃªnero do atleta). ")
+                .append("Avalie em que ponto da escala o atleta estÃ¡ posicionado (consolidaÃ§Ã£o/adaptaÃ§Ã£o no nÃ­vel atual ou prontidÃ£o para progredir de nÃ­vel conforme os gatilhos do MongoDB) e registre essa anÃ¡lise tÃ©cnica na tag <justification> de cada treino.\n");
+
+        sb.append("INSTRUÃ‡ÃƒO DE DIAS: Gere OBRIGATORIAMENTE exatamente ")
+                .append(diasConfigurados.size())
+                .append(" bloco(s) <prescription>, um para cada <scheduled_date> listado acima (")
+                .append(diasConfigurados.stream()
+                        .map(d -> inicioSemanaAlvo.with(d).toString())
+                        .toList())
+                .append("). Ã‰ PROIBIDO omitir qualquer dia da lista (incluindo o treino de fim de semana/longÃ£o) e seja conciso no campo <method> para nÃ£o truncar os Ãºltimos dias.\n\n");
+
+        sb.append("INSTRUÃ‡ÃƒO OBRIGATÃ“RIA DE VOLUME (REGRA DOS 80% PARA BASE CURTA): ")
+                .append("A sessÃ£o classificada como BASE_LONGA (longÃ£o de fim de semana) define o teto de volume aerÃ³bico da semana. ")
+                .append("Toda sessÃ£o classificada como BASE_CURTA (meio de semana) deve ter obrigatoriamente distÃ¢ncia (distance_km) e duraÃ§Ã£o (duration) equivalentes a no mÃ¡ximo 80% da distÃ¢ncia e duraÃ§Ã£o prescritas para a BASE_LONGA da mesma semana ")
+                .append("(mesmo que o NÃ­vel calculado do dia de meio de semana tenha volume maior no JSON do MongoDB, reduza a distÃ¢ncia e a duraÃ§Ã£o da BASE_CURTA para respeitar o teto de 80% da BASE_LONGA, mantendo as zonas de FC e o foco tÃ©cnico do nÃ­vel). ")
+                .append("Quando o atleta escolher apenas 2 dias na semana, posicione o treino de intensidade no meio de semana e a BASE_LONGA no fim de semana.\n\n");
+
         for (int i = 0; i < diasConfigurados.size(); i++) {
             DayOfWeek dia = diasConfigurados.get(i);
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
-            int cenarioDia = (i % 2 == 1) ? 2 : 1;
+            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.cenario;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
-            String descCenario = (cenarioDia == 2)
-                    ? "CENÃRIO 2 (IntensificaÃ§Ã£o / Tiros / VO2mÃ¡x)"
-                    : "CENÃRIO 1 (Rodagem Leve / Base AerÃ³bica / Z2)";
-            sb.append((i + 1)).append(". ").append(dia).append(" (").append(dataDia)
-                    .append("): Prescrever ").append(descCenario)
-                    .append(" no NÃVEL ").append(nivelDia)
-                    .append(String.format(" (MÃ©dia EI Ãºltimos 5 treinos do dia: %.3f).\n", mediaDia));
+
+            sb.append((i + 1)).append(". ").append(dia).append(" (").append(dataDia).append(") â€” ")
+                    .append(papelDia.descricao)
+                    .append(" | CenÃ¡rio: ").append(cenarioDia)
+                    .append(" | NÃ­vel Calculado: ").append(nivelDia)
+                    .append(String.format(" | MÃ©dia EI do Dia (atÃ© 5 treinos): %.3f\n", mediaDia));
         }
         sb.append("\n");
 
         sb.append("--- DIAS DE TREINO SELECIONADOS PELO ATLETA ---\n");
-        for (DayOfWeek dia : diasSelecionados) {
-            LocalDate dataDia = hoje.with(dia);
+        for (DayOfWeek dia : diasConfigurados) {
+            LocalDate dataDia = inicioSemanaAlvo.with(dia);
             sb.append("- ").append(dia).append(" (").append(dataDia).append(")\n");
         }
-        sb.append("INSTRUÃ‡ÃƒO DE DIAS: Gere um bloco <prescription> com <scheduled_date> correspondente a cada dia listado acima (respeitando a quantidade e os dias escolhidos pelo atleta, com o nÃ­vel adequado ao estÃ­mulo de cada sessÃ£o).\n\n");
+        sb.append("INSTRUÃ‡ÃƒO DE DIAS: Gere um bloco <prescription> com <scheduled_date> correspondente a cada dia listado acima (respeitando a quantidade e os dias escolhidos pelo atleta, com o papel, volume e nÃ­vel adequados a cada sessÃ£o).\n\n");
 
         if (user.getWeeklyFrequency() != null) {
             sb.append("LIMITE DE FREQUÃŠNCIA DO ATLETA: O atleta informou disponibilidade mÃ¡xima de ")
@@ -4789,10 +4935,10 @@ public class WeeklyPlannerService {
 
         sb.append("  <weekly_overview>[FaÃ§a um breve balanÃ§o de 3 a 5 linhas analisando a consistÃªncia, eficiÃªncia e volume do atleta na semana anterior baseado nos treinos do MySQL.]</weekly_overview>\n\n");
 
-        for (int i = 0; i < diasConfigurados.size(); i++) {
-            DayOfWeek dia = diasConfigurados.get(i);
-            LocalDate dataDia = hoje.with(dia);
-            int cenarioDia = (i % 2 == 1) ? 2 : 1;
+        for (DayOfWeek dia : diasConfigurados) {
+            LocalDate dataDia = inicioSemanaAlvo.with(dia);
+            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.cenario;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
 
             sb.append("  <prescription>\n");
@@ -4803,7 +4949,7 @@ public class WeeklyPlannerService {
             sb.append("    <intensity>[Faixas de FC e Zonas conforme MongoDB]</intensity>\n");
             sb.append("    <focus>[Foco tÃ©cnico do nÃ­vel no MongoDB]</focus>\n");
             sb.append("    <method>[DescriÃ§Ã£o detalhada do mÃ©todo conforme MongoDB]</method>\n");
-            sb.append("    <justification>[Justificativa fisiolÃ³gica da escolha]</justification>\n");
+            sb.append("    <justification>[AnÃ¡lise do posicionamento/progressÃ£o pela mÃ©dia de EI do dia frente ao MongoDB e justificativa fisiolÃ³gica]</justification>\n");
             sb.append("    <target_scenario>").append(cenarioDia).append("</target_scenario>\n");
             sb.append("    <target_level>").append(nivelDia).append("</target_level>\n");
             sb.append("  </prescription>\n\n");

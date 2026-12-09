@@ -310,7 +310,6 @@ public class WeeklyPlannerService {
             }
             sb.append("\n");
         }
-
         sb.append("--- PERFIL FISIOLÓGICO E ZONAS DO ATLETA ---\n");
         sb.append("- Gênero: ").append(gender).append("\n");
         sb.append("- Origem das Zonas Cardíacas: ").append(fonteZonas).append("\n");
