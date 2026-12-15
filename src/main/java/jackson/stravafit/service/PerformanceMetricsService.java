@@ -11,10 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.ZonedDateTime;
+import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -29,6 +26,9 @@ public class PerformanceMetricsService {
     public static final double DEFAULT_BEGINNER_EI = 0.70;
     private final ActivityService activityService;
     private final ActivityRepository activityRepository;
+    private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
+    private static final DateTimeFormatter NEXT_WORKOUT_FORMATTER =
+            DateTimeFormatter.ofPattern("EEEE, dd/MM/yyyy");
 
     private static final String CLIMA_INDISPONIVEL = "Dados climáticos indisponíveis para a sessão.";
     private static final int HR_MAX_PADRAO = 185;
@@ -155,6 +155,25 @@ public class PerformanceMetricsService {
         }
         return sb.toString();
     }
+    public String calcularProximaDataTreino(ZonedDateTime date, Set<DayOfWeek> diasDeTreino) {
+        LocalDate today = LocalDate.now(ZONE_SP);
+        LocalDate baseDate = (date != null && !date.toLocalDate().isBefore(today))
+                ? date.toLocalDate()
+                : today;
+        LocalDate dataIteracao = baseDate.plusDays(1);
+
+        Set<DayOfWeek> diasValidos = (diasDeTreino != null && !diasDeTreino.isEmpty())
+                ? diasDeTreino
+                : Set.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
+
+        int tentativas = 0;
+        while (!diasValidos.contains(dataIteracao.getDayOfWeek()) && tentativas < 7) {
+            dataIteracao = dataIteracao.plusDays(1);
+            tentativas++;
+        }
+
+        return dataIteracao.format(NEXT_WORKOUT_FORMATTER.withLocale(Locale.forLanguageTag("pt-BR")));
+    }
 
     public enum TipoSessaoSemanal {
         BASE_CURTA("Base Curta Aeróbica", 1, "Cenário 1 — Base/Aeróbico"),
@@ -215,6 +234,30 @@ public class PerformanceMetricsService {
             String paceMedioFormatado,
             double eficienciaMedia
     ) {}
+    public Map<Integer, FaixaZonaBpm> obterFaixasZonaBpm(UserEntity user) {
+        PerfilFc perfil = PerfilFc.de(user);
+        Map<Integer, Integer> minBpms = new HashMap<>();
+        Map<Integer, Integer> maxBpms = new HashMap<>();
+
+        int piso = Math.max(40, perfil.hrRest());
+        int teto = Math.max(piso + 10, perfil.hrMax());
+
+        for (int bpm = piso; bpm <= teto; bpm++) {
+            int zona = resolverZona(bpm, perfil);
+            if (zona >= 1 && zona <= 5) {
+                minBpms.merge(zona, bpm, Math::min);
+                maxBpms.merge(zona, bpm, Math::max);
+            }
+        }
+
+        Map<Integer, FaixaZonaBpm> faixas = new LinkedHashMap<>();
+        for (int z = 1; z <= 5; z++) {
+            if (minBpms.containsKey(z) && maxBpms.containsKey(z)) {
+                faixas.put(z, new FaixaZonaBpm(minBpms.get(z), maxBpms.get(z)));
+            }
+        }
+        return faixas;
+    }
 
     /** Perfil de FC do usuário, montado uma única vez por chamada. */
     private record PerfilFc(int hrMax, int hrRest, String zoneSource, Integer lv1, Integer lv2) {
@@ -242,6 +285,7 @@ public class PerformanceMetricsService {
     private int resolverZona(double bpm, PerfilFc p) {
         return activityService.resolveZoneForBpm(bpm, p.zoneSource(), p.lv1(), p.lv2(), p.hrMax(), p.hrRest());
     }
+
 
     /** Usa a zona já calculada no MinuteAnalysis; só recalcula se não vier preenchida. */
     private int zonaDoMinuto(StravaActivity.MinuteAnalysis m, PerfilFc perfil) {

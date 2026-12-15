@@ -2850,7 +2850,6 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.DoubleSummaryStatistics;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -2874,9 +2873,9 @@ public class InsightService {
     private final UserRepository userRepository;
     private final KnowledgeService knowledgeService;
     private final InsightService self;
-    private final OpenMeteoService openMeteoService;
     private final UserGoalRepository userGoalRepository;
     private final UserGoalService userGoalService;
+    private final PerformanceMetricsService performanceMetricsService;
 
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
@@ -2893,7 +2892,7 @@ public class InsightService {
                           @Lazy InsightService self,
                           KnowledgeService knowledgeService, OpenMeteoService openMeteoService,
                           UserGoalRepository userGoalRepository,
-                          UserGoalService userGoalService) {
+                          UserGoalService userGoalService, PerformanceMetricsService performanceMetricsService) {
         this.geminiClient = geminiClient;
         this.activityRepository = activityRepository;
         this.workoutPrescriptionRepository = workoutPrescriptionRepository;
@@ -2902,122 +2901,87 @@ public class InsightService {
         this.activityService = activityService;
         this.self = self;
         this.knowledgeService = knowledgeService;
-        this.openMeteoService = openMeteoService;
         this.userGoalRepository = userGoalRepository;
         this.userGoalService = userGoalService;
+        this.performanceMetricsService = performanceMetricsService;
     }
 
     public record ClassificacaoResultado(String tipoEstimulo, int janelasInstaveis) {
     }
-
-
-    public String getActivityInsight(StravaActivity activity, List<StravaActivity.MinuteAnalysis> analysis) {
-
-        // 1. Identifica o usuÃ¡rio
-        Long athleteIdStrava = (activity != null && activity.getAthlete() != null) ? activity.getAthlete().getId() : null;
-        UserEntity user = Optional.ofNullable(athleteIdStrava)
+    // 1. Identifica o usuÃ¡rio
+    private UserEntity resolverUsuario(StravaActivity activity) {
+        Long athleteId = (activity != null && activity.getAthlete() != null)
+                ? activity.getAthlete().getId() : null;
+        return Optional.ofNullable(athleteId)
                 .flatMap(userRepository::findByStravaAthleteId)
                 .orElseGet(() -> userRepository.findById(1L)
-                        .orElseThrow(() -> new IllegalStateException("Atleta principal (ID 1) nÃ£o cadastrado no MySQL.")));
-
-        Double lat = activity != null ? activity.getLatitude() : null;
-        Double lng = activity != null ? activity.getLongitude() : null;
-
-// Converte a String de data do Strava para LocalDateTime tratando o formato ISO
-        LocalDateTime startDate = null;
-        if (activity != null && activity.getStartDateLocal() != null) {
-            try {
-                String dateStr = activity.getStartDateLocal().replace("Z", "");
-                startDate = LocalDateTime.parse(dateStr, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
-            } catch (Exception e) {
-                log.warn("[CLIMA] Falha ao converter data da atividade: {}", e.getMessage());
-            }
-        }
-
-        WeatherData weather = openMeteoService.getWeatherForLocation(lat, lng, startDate);
-
-        String climaHeader = (weather != null && weather.hasData())
-                ? weather.toTelegramFormat()
-                : "ðŸŒ¤ï¸ CLIMA DURANTE O TREINO: Dados indisponÃ­veis";
-
-        // ðŸŽ¯ 3. Executa o generateInsight passando TODOS os dados necessÃ¡rios!
-        // Ele processa os cÃ¡lculos e a chamada ao Gemini, devolvendo o texto do parecer.
-        String insightDaIA = generateInsight(
-                user,
-                activity.getId(),
-                activity.getName(),
-                activity.getDistance() != null ? activity.getDistance() / 1000.0 : 0.0,
-                activity.getStartDateLocal(),
-                activity.getAverageSpeed() != null ? activity.getAverageSpeed() * 3.6 : 0.0,
-                analysis,
-                activity,
-                climaHeader);
-
-        // ðŸŽ¯ 4. Junta a linha do clima no topo com o texto retornado pela IA e entrega o resultado final!
-        return insightDaIA;
+                        .orElseThrow(() -> new IllegalStateException(
+                                "Atleta principal (ID 1) nÃ£o cadastrado no MySQL.")));
+    }
+    public String getActivityInsight(StravaActivity activity, List<StravaActivity.MinuteAnalysis> analysis) {
+        UserEntity user = resolverUsuario(activity);
+        String climaHeader = performanceMetricsService.obterClimaSessao(activity).header();
+        return generateInsight(user, activity, analysis, climaHeader);
     }
 
-    private String generateInsight(UserEntity user, Long activityId, String name, Double distance,
-                                   String dateStr, Double averageSpeed,
-                                   List<StravaActivity.MinuteAnalysis> analysis,
-                                   StravaActivity activity, String climaHeader) {
+    private String generateInsight(UserEntity user, StravaActivity activity,
+                                   List<StravaActivity.MinuteAnalysis> analysis, String climaHeader) {
 
-        // 1. Primeiro calculamos as mÃ©tricas essenciais e as datas baseadas nas preferÃªncias do atleta
+        // 1. Dados base da atividade
+        Long activityId = activity.getId();
+        String name = activity.getName();
+        String dateStr = activity.getStartDateLocal();
+        Double distance = activity.getDistance() != null ? activity.getDistance() / 1000.0 : 0.0;       // km
+        Double averageSpeed = activity.getAverageSpeed() != null ? activity.getAverageSpeed() * 3.6 : 0.0; // km/h
         ZonedDateTime activityDate = parseToZonedDateTime(dateStr);
-        Set<DayOfWeek> diasConfigurados = parseTrainingDays(user.getTrainingDays());
-        String proximoTreinoData = calcularProximaDataTreino(activityDate, diasConfigurados);
-        SessionMetrics metrics = calcularMetricasSessao(analysis, distance, averageSpeed, user);
-        Optional<WorkoutPrescriptionEntity> prescricaoAnterior =
-                workoutPrescriptionRepository.findTopByUserIdAndScheduledDateLessThanEqualOrderByScheduledDateDescCreatedAtDesc(
-                        user.getId(), activityDate.toLocalDate());
+        LocalDate dataTreino = activityDate.toLocalDate();
+        String proximoTreinoData = calcularProximaDataTreino(
+                activityDate, performanceMetricsService.resolverDiasDeTreinoSet(user));
+        PerformanceMetricsService.SessionMetrics metrics = performanceMetricsService.calcularMetricasSessao(
+                analysis, activity.getDistance(), activity.getAverageSpeed(), user);
+        log.info("[INSIGHT] Data recebida: {} | Data normalizada SP: {} | LocalDate: {}",
+                dateStr, activityDate, dataTreino);
+
+        // 2. Plano vigente na data do treino (tambÃ©m define o nÃ­vel detectado)
+        Optional<WorkoutPrescriptionEntity> prescricaoAnterior = workoutPrescriptionRepository
+                .findTopByUserIdAndScheduledDateLessThanEqualOrderByScheduledDateDescCreatedAtDesc(
+                        user.getId(), dataTreino);
+
+        // 3. Objetivo ativo e diretriz de estilo
         Optional<UserGoalEntity> objetivoAtivoOpt = userGoalRepository
                 .findFirstByUserIdAndActiveTrueOrderByCreatedAtDesc(user.getId());
-        GoalCategory activeGoalCategory = objetivoAtivoOpt
-                .map(UserGoalEntity::getCategory)
-                .orElse(GoalCategory.ROUTINE_CONSISTENCY);
         String styleContextMongo = userGoalService.getActiveStyleContext(user);
 
-
-        // 2. Classificamos o estÃ­mulo para saber qual cenÃ¡rio a sessÃ£o atual pertence
-        ClassificacaoResultado resultado = classificarEstimuloFisiologico(analysis, metrics.stdDev(), metrics.fcMax(), metrics.fcMedia());
+        // 4. ClassificaÃ§Ã£o do estÃ­mulo
+        PerformanceMetricsService.ClassificacaoResultado resultado =
+                performanceMetricsService.classificarEstimuloFisiologico(analysis, user);
         String tipoEstimuloReal = resultado.tipoEstimulo();
         int janelasInstaveis = resultado.janelasInstaveis();
-        boolean ehTiro = tipoEstimuloReal.contains("TIROS");
+        boolean ehTiro = resultado.ehTiros();
 
-        // 3. Criamos a entidade da sessÃ£o atual em memÃ³ria para garantir inclusÃ£o imediata no histÃ³rico do prompt
+        // 5. SessÃ£o atual em memÃ³ria (ainda nÃ£o estÃ¡ no banco)
         ActivitySummaryEntity treinoAtualVirtual = new ActivitySummaryEntity();
         treinoAtualVirtual.setActivityId(activityId);
         treinoAtualVirtual.setStartDate(activityDate.toLocalDateTime());
-        treinoAtualVirtual.setDistanceKm(metrics.safeDistance());
-        treinoAtualVirtual.setTotalTimeMinutes(metrics.duracao());
-        treinoAtualVirtual.setAverageHeartRate(metrics.fcMedia());
+        treinoAtualVirtual.setDistanceKm(metrics.distanciaKm());
+        treinoAtualVirtual.setTotalTimeMinutes(metrics.duracaoMin());
+        treinoAtualVirtual.setAverageHeartRate(metrics.avgHr());
         treinoAtualVirtual.setEfficiencyIndex(metrics.efficiencyIndex());
 
-        // 4. Buscamos os histÃ³ricos existentes no MySQL por CenÃ¡rio
-        List<ActivitySummaryEntity> listaTirosOriginal = activitySummaryRepository
-                .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(user.getId(), 2);
+        // 6. HistÃ³rico por cenÃ¡rio e mÃ©dias de EI
+        PerformanceMetricsService.HistoricoCenarios historico =
+                performanceMetricsService.montarHistoricoCenarios(user, activityId, treinoAtualVirtual, ehTiro);
+        List<ActivitySummaryEntity> listaTiros = historico.tiros();
+        List<ActivitySummaryEntity> listaCenario1 = historico.cenario1();
+        double mediaEficienciaTiros = historico.mediaEITiros();
+        double mediaEficienciaZ2Curto = historico.mediaEIBaseCurta();
+        double mediaEficienciaZ2Longo = historico.mediaEIBaseLonga();
 
-        List<ActivitySummaryEntity> listaCenario1Original = activitySummaryRepository
-                .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(user.getId(), 1);
-
-        // 5. Injetamos a atividade atual na memÃ³ria limpando duplicatas de data ou ID
-        LocalDate dataHoje = activityDate.toLocalDate();
-
-        List<ActivitySummaryEntity> listaTiros = listaTirosOriginal.stream()
-                .filter(a -> a.getStartDate() == null || !a.getStartDate().toLocalDate().equals(dataHoje))
-                .filter(a -> a.getActivityId() == null || !a.getActivityId().equals(activityId))
-                .collect(Collectors.toList());
-
-        List<ActivitySummaryEntity> listaCenario1 = listaCenario1Original.stream()
-                .filter(a -> a.getStartDate() == null || !a.getStartDate().toLocalDate().equals(dataHoje))
-                .filter(a -> a.getActivityId() == null || !a.getActivityId().equals(activityId))
-                .collect(Collectors.toList());
-
+        // 7. PrÃ³xima prescriÃ§Ã£o e nÃ­veis de progressÃ£o
         LocalDate dataProximo = parseNextWorkoutDate(proximoTreinoData);
-        // Garantir que o tipo retornado seja Optional
 
-        Optional<WorkoutPrescriptionEntity> proximaPrescricao =
-                workoutPrescriptionRepository.findByUserIdAndScheduledDate(user.getId(), dataProximo);
+        Optional<WorkoutPrescriptionEntity> proximaPrescricao = workoutPrescriptionRepository
+                .findTopByUserIdAndScheduledDateOrderByCreatedAtDesc(user.getId(), dataProximo);
 
         int nivelAtualCenario1 = workoutPrescriptionRepository
                 .findTopByUserIdAndTargetScenarioOrderByScheduledDateDescCreatedAtDesc(user.getId(), 1)
@@ -3029,78 +2993,21 @@ public class InsightService {
                 .map(WorkoutPrescriptionEntity::getTargetLevel)
                 .orElse(1);
 
-        // Adiciona a sessÃ£o virtual Ãºnica no topo da lista correspondente
-        if (ehTiro) {
-            listaTiros.add(0, treinoAtualVirtual);
-            listaTiros.sort(Comparator.comparing(ActivitySummaryEntity::getStartDate).reversed());
-        } else {
-            listaCenario1.add(0, treinoAtualVirtual);
-            listaCenario1.sort(Comparator.comparing(ActivitySummaryEntity::getStartDate).reversed());
-        }
-
-        List<DayOfWeek> diasOrdenados = (diasConfigurados != null && !diasConfigurados.isEmpty())
-                ? diasConfigurados.stream().sorted(Comparator.comparingInt(DayOfWeek::getValue)).toList()
-                : List.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
-
-        DayOfWeek diaBaseCurto = diasOrdenados.get(0);
-        DayOfWeek diaBaseLongo = diasOrdenados.get(diasOrdenados.size() - 1);
-
-        List<ActivitySummaryEntity> listaBaseCurta = listaCenario1.stream()
-                .filter(a -> a.getStartDate() != null && a.getStartDate().getDayOfWeek() == diaBaseCurto)
-                .toList();
-
-        List<ActivitySummaryEntity> listaBaseLonga = listaCenario1.stream()
-                .filter(a -> a.getStartDate() != null && a.getStartDate().getDayOfWeek() == diaBaseLongo)
-                .toList();
-
-        // 7. CÃ¡lculo das mÃ©dias de eficiÃªncia incluindo o treino do dia
-        double mediaEficienciaZ2Curto = calcularMediaEficienciaDaLista(listaBaseCurta, 5);
-        double mediaEficienciaZ2Longo = calcularMediaEficienciaDaLista(listaBaseLonga, 5);
-        double mediaEficienciaTiros = calcularMediaEficienciaDaLista(listaTiros, 5);
-
-        // 8. Busca no MySQL a prescriÃ§Ã£o agendada para a data do treino de hoje
-        LocalDate dataTreinoHoje = activityDate.toLocalDate();
-        log.info("[INSIGHT] Data recebida: {} | Data normalizada SP: {} | LocalDate: {}",
-                dateStr, activityDate, dataTreinoHoje);
-        Optional<WorkoutPrescriptionEntity> prescricaoHoje = workoutPrescriptionRepository
-                .findTopByUserIdAndScheduledDateOrderByCreatedAtDesc(user.getId(), dataTreinoHoje)
-                .or(() -> workoutPrescriptionRepository
-                        .findTopByUserIdAndScheduledDateLessThanEqualOrderByScheduledDateDescCreatedAtDesc(user.getId(), dataTreinoHoje));
-
-        // 9. Mapeia o cenÃ¡rio e o nÃ­vel salvando o histÃ³rico real
+        // 8. CenÃ¡rio e nÃ­vel detectados (reaproveita o plano da etapa 2)
         int cenarioDetectado = ehTiro ? 2 : 1;
-        int nivelDetectado = prescricaoHoje.map(WorkoutPrescriptionEntity::getTargetLevel).orElse(1);
+        int nivelDetectado = prescricaoAnterior.map(WorkoutPrescriptionEntity::getTargetLevel).orElse(1);
 
-        // 10. LINHA DO TEMPO CRONOLÃ“GICA GLOBAL
+        // 9. LINHA DO TEMPO CRONOLÃ“GICA GLOBAL
+
         List<ActivitySummaryEntity> historicoGlobalFiltrado = new ArrayList<>();
         historicoGlobalFiltrado.addAll(listaTiros);
         historicoGlobalFiltrado.addAll(listaCenario1);
-
         historicoGlobalFiltrado.sort(Comparator.comparing(ActivitySummaryEntity::getStartDate).reversed());
 
-        StringBuilder sbHistoricoGlobal = new StringBuilder();
-        for (ActivitySummaryEntity act : historicoGlobalFiltrado.stream().limit(9).toList()) {
-            String tipoTreino = (act.getDetectedScenario() != null && act.getDetectedScenario() == 2) ? "TIROS" : "Z2 / RODAGEM";
-            double ef = (act.getEfficiencyIndex() != null) ? act.getEfficiencyIndex() : metrics.efficiencyIndex();
-            double fc = (act.getAverageHeartRate() != null) ? act.getAverageHeartRate() : metrics.fcMedia();
+        // 9. Linha do tempo global das Ãºltimas atividades (para o prompt)
+        String historicoPerformanceGlobal = performanceMetricsService.formatarLinhaDoTempo(historico.linhaDoTempo(), 9);
 
-            sbHistoricoGlobal.append(String.format("â€¢ Data: %s (%s) | Efficiency: %.3f | FC MÃ©d: %.0f bpm\n",
-                    act.getStartDate().format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),
-                    tipoTreino,
-                    ef,
-                    fc));
-
-            if (act.getAiAnalysisSummary() != null && !act.getAiAnalysisSummary().isBlank()) {
-                sbHistoricoGlobal.append("  [DiagnÃ³stico Anterior]: ")
-                        .append(act.getAiAnalysisSummary().replaceAll("\n", " "))
-                        .append("\n");
-            }
-            sbHistoricoGlobal.append("\n");
-        }
-
-        String historicoPerformanceGlobal = sbHistoricoGlobal.toString();
-
-        // 11. Passamos o prompt estruturado com todas as variÃ¡veis instanciadas e o 'user'
+        // 10. Passamos o prompt estruturado com todas as variÃ¡veis instanciadas e o 'user'
         String prompt = buildProfessionalPrompt(
                 user,
                 name,
@@ -3108,7 +3015,7 @@ public class InsightService {
                 activityDate,
                 proximoTreinoData,
                 prescricaoAnterior.orElse(null),
-                proximaPrescricao.orElse(null), // ðŸ‘ˆ Mantenha apenas UMA chamada de .orElse(null)
+                proximaPrescricao.orElse(null),
                 nivelAtualCenario1,
                 nivelAtualCenario2,
                 tipoEstimuloReal,
@@ -3132,7 +3039,7 @@ public class InsightService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void persistirDadosTecnicos(Long activityId, Long userId, ZonedDateTime activityDate, SessionMetrics metrics,
+    public void persistirDadosTecnicos(Long activityId, Long userId, ZonedDateTime activityDate, PerformanceMetricsService.SessionMetrics metrics,
                                        String cleanResult, String rawAiResponse,
                                        String tipoEstimuloReal, int cenarioDetectado, int nivelDetectado) {
         try {
@@ -3149,11 +3056,11 @@ public class InsightService {
                 summary.setUser(owner);
             }
             summary.setStartDate(activityDate.toLocalDateTime());
-            summary.setDistanceKm(metrics.safeDistance());
-            summary.setTotalTimeMinutes(metrics.duracao());
-            summary.setAverageHeartRate(metrics.fcMedia());
-            summary.setMaxHeartRate((int) metrics.fcMax());
-            summary.setDominantZone(metrics.zonaPredominante());
+            summary.setDistanceKm(metrics.distanciaKm());
+            summary.setTotalTimeMinutes(metrics.duracaoMin());
+            summary.setAverageHeartRate(metrics.avgHr());
+            summary.setMaxHeartRate((int) metrics.maiorPico());
+            summary.setDominantZone(metrics.zonaDominante());
             summary.setEfficiencyIndex(metrics.efficiencyIndex());
             summary.setAiAnalysisSummary(sanitizeOutput(cleanResult));
             summary.setRealStimulusType(tipoEstimuloReal);
@@ -3170,52 +3077,7 @@ public class InsightService {
         }
     }
 
-    private ClassificacaoResultado classificarEstimuloFisiologico(List<StravaActivity.MinuteAnalysis> analysis, double stdDevGlobal, double fcMax, double fcMedia) {
-        if (analysis == null || analysis.size() < 5) {
-            return new ClassificacaoResultado("NÃƒO IDENTIFICADO (DADOS INSUFICIENTES)", 0);
-        }
-
-        int picosIntervalados = 0;
-        int tamanhoJanela = 3;
-
-        List<Double> frequencias = analysis.stream()
-                .map(StravaActivity.MinuteAnalysis::getAverageHeartRate)
-                .filter(Objects::nonNull)
-                .toList();
-
-        if (frequencias.size() < tamanhoJanela) {
-            return new ClassificacaoResultado("CONTÃNUO / ESTÃVEL (RODAGEM OU LONGÃƒO)", 0);
-        }
-
-        for (int i = 0; i <= frequencias.size() - tamanhoJanela; i++) {
-            List<Double> subLista = frequencias.subList(i, i + tamanhoJanela);
-
-            double mediaJanela = subLista.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-            double varianciaJanela = subLista.stream()
-                    .mapToDouble(fc -> Math.pow(fc - mediaJanela, 2))
-                    .average()
-                    .orElse(0.0);
-
-            if (Math.sqrt(varianciaJanela) >= 8.0) {
-                picosIntervalados++;
-            }
-        }
-
-        double amplitudeCardiaca = fcMax - fcMedia;
-
-        log.info("[CLASSIFICADOR] Picos instÃ¡veis (>8bpm): {} | Amplitude (Max - MÃ©dia): {} bpm | StdDev Global: {} bpm",
-                picosIntervalados,
-                String.format("%.1f", amplitudeCardiaca),
-                String.format("%.1f", stdDevGlobal));
-
-        if (picosIntervalados >= 6 || (amplitudeCardiaca >= 20.0 && picosIntervalados >= 3)) {
-            return new ClassificacaoResultado("INTENSO / INTERVALADO (TIROS)", picosIntervalados);
-        }
-
-        return new ClassificacaoResultado("CONTÃNUO / ESTÃVEL (RODAGEM OU LONGÃƒO)", picosIntervalados);
-    }
-
-    private String buildProfessionalPrompt(UserEntity user, String name, SessionMetrics metrics, ZonedDateTime date, String proximoTreinoData,
+    private String buildProfessionalPrompt(UserEntity user, String name, PerformanceMetricsService.SessionMetrics metrics, ZonedDateTime date, String proximoTreinoData,
                                            WorkoutPrescriptionEntity prescricaoAnterior,
                                            WorkoutPrescriptionEntity proximaPrescricao,
                                            int nivelAtualCenario1,
@@ -3230,27 +3092,19 @@ public class InsightService {
                                            String styleContextMongo) {
         String dataFormatada = date.format(BRAZIL_FORMATTER);
         String scientificContext = knowledgeService.getScientificContext(user.getGender());
-        List<ActivityEntity> historico = activityRepository.findTop10ByUserIdOrderByStartDateDesc(user.getId());
 
         int hrMax = user.getHrMax();
         int hrRest = user.getHrResting();
         String nomeAtletaReal = (user.getName() != null && !user.getName().isBlank()) ? user.getName() : "Atleta";
-        List<DayOfWeek> diasAtletaOrdenados = parseTrainingDays(user.getTrainingDays()).stream()
-                .sorted(Comparator.comparingInt(DayOfWeek::getValue))
-                .toList();
+        List<DayOfWeek> diasAtletaOrdenados = performanceMetricsService.resolverDiasDeTreinoLista(user);
         String resumoDiasAtleta = diasAtletaOrdenados.stream()
                 .map(DayOfWeek::name)
                 .collect(Collectors.joining(", "));
-
-        double histVo2Medio = historico.stream().mapToDouble(a -> 15.3 * ((a.getMaxHeartRate() != null ? a.getMaxHeartRate() : hrMax) / (double) hrRest)).average().orElse(0.0);
-        double histFcMaxMedia = historico.stream().mapToDouble(a -> a.getMaxHeartRate() != null ? a.getMaxHeartRate() : 0).average().orElse(0.0);
-        double histFcMediaGeral = historico.stream().mapToDouble(a -> a.getAverageHeartRate() != null ? a.getAverageHeartRate() : 0).average().orElse(0.0);
-        double histPaceMedioSegundos = historico.stream().filter(a -> a.getDistanceKm() != null && a.getDistanceKm() > 0 && a.getTotalTimeMinutes() != null && a.getTotalTimeMinutes() > 0).mapToDouble(a -> (a.getTotalTimeMinutes() * 60.0) / a.getDistanceKm()).average().orElse(0.0);
-        double histEfficiencyIndex = historico.stream().filter(a -> a.getDistanceKm() != null && a.getDistanceKm() > 0 && a.getAverageHeartRate() != null && a.getAverageHeartRate() > 0 && a.getTotalTimeMinutes() != null && a.getTotalTimeMinutes() > 0).mapToDouble(a -> (a.getDistanceKm() * 1000) / (a.getAverageHeartRate() * a.getTotalTimeMinutes())).average().orElse(0.0);
+        //MÃ©tricas
+        PerformanceMetricsService.HistoricoMedioMetrics histMedio =
+                performanceMetricsService.calcularHistoricoMedio(user.getId(), hrMax, hrRest);
 
         StringBuilder sb = new StringBuilder();
-
-        LocalDate dataTreinoAtual = date.toLocalDate();
 
         sb.append("VOCÃŠ Ã‰ O FISIOLOGISTA E TREINADOR CHEFE DO PROJETO STRAVAFIT.\n");
         sb.append("SUA MISSÃƒO Ã‰ ANALISAR O TREINO ATUAL, EMITIR UM DIAGNÃ“STICO FISIOLÃ“GICO, PRESCREVER A RECUPERAÃ‡ÃƒO E GERAR O PRÃ“XIMO TREINO.\n\n");
@@ -3275,7 +3129,7 @@ public class InsightService {
 
         sb.append("--- CLASSIFICAÃ‡ÃƒO FISIOLÃ“GICA REAL DA ATIVIDADE (CÃLCULO MATEMÃTICO DO SISTEMA) ---\n");
         sb.append("- TIPO DE ESTÃMULO EXECUTADO HOJE: ").append(tipoEstimuloReal).append("\n");
-        sb.append("- DESVIO PADRÃƒO DA FC DO TREINO: ").append(String.format("%.2f", metrics.stdDev())).append(" bpm\n");
+        sb.append("- DESVIO PADRÃƒO DA FC DO TREINO: ").append(String.format("%.2f", metrics.sdHr())).append(" bpm\n");
         sb.append("- PICOS INTERVALADOS BPM (3m, Desvio >= 8.0 bpm): ").append(picosIntervalados).append(" disparos identificados\n");
         sb.append("- INSTRUÃ‡ÃƒO DE CENÃRIO: Se o estÃ­mulo foi 'INTENSO / INTERVALADO (TIROS)', acione o 'CENÃRIO 2'. Se foi 'CONTÃNUO / ESTÃVEL', acione o 'CENÃRIO 1'.\n\n");
 
@@ -3310,9 +3164,9 @@ public class InsightService {
         sb.append("\n");
 
         sb.append("--- DADOS DO TREINO ATUAL ---\n");
-        sb.append("DADOS DO TREINO: ").append(name).append(" | ").append(String.format("%.1f km", metrics.safeDistance())).append(" | Pace MÃ©dio: ").append(metrics.paceFormatted()).append("\n");
-        sb.append("DURACAO: ").append(metrics.duracao()).append(" min | FC MÃ©d: ").append(String.format("%.0f", metrics.fcMedia())).append(" bpm | FC Max: ").append(String.format("%.0f", metrics.fcMax())).append(" bpm | Zona Pred: Z").append(metrics.zonaPredominante()).append(" | Efic: ").append(String.format("%.3f", metrics.efficiencyIndex())).append(" | VO2: ").append(String.format("%.1f", metrics.vo2MaxEstimado())).append("\n");
-        sb.append("DESVIO PADRÃƒO DA FC: ").append(String.format("%.1f", metrics.stdDev())).append(" bpm | COMPORTAMENTO CARDÃACO: ").append(metrics.comportamento()).append("\n\n");
+        sb.append("DADOS DO TREINO: ").append(name).append(" | ").append(String.format("%.1f km", metrics.distanciaKm())).append(" | Pace MÃ©dio: ").append(metrics.paceMedio()).append("\n");
+        sb.append("DURACAO: ").append(metrics.duracaoMin()).append(" min | FC MÃ©d: ").append(String.format("%.0f", metrics.avgHr())).append(" bpm | FC Max: ").append(String.format("%.0f", metrics.maiorPico())).append(" bpm | Zona Pred: Z").append(metrics.zonaDominante()).append(" | Efic: ").append(String.format("%.3f", metrics.efficiencyIndex())).append(" | VO2: ").append(String.format("%.1f", metrics.vo2Estimado())).append("\n");
+        sb.append("DESVIO PADRÃƒO DA FC: ").append(String.format("%.1f", metrics.sdHr())).append(" bpm | COMPORTAMENTO CARDÃACO: ").append(metrics.comportamentoCardiaco()).append("\n\n");
 
         sb.append("--- NÃVEIS DE PROGRESSÃƒO ATUAIS DO ATLETA (DEFINIDOS NO PLANEJAMENTO SEMANAL) ---\n");
         sb.append("- NÃ­vel Atual no CenÃ¡rio 1 (Rodagens/LongÃ£o): NÃVEL ").append(nivelAtualCenario1).append("\n");
@@ -3331,8 +3185,10 @@ public class InsightService {
         sb.append(dataFormatada).append("\n");
         sb.append("ðŸŒ¤ï¸ CLIMA: ").append(climaHeader).append("\n\n");
         sb.append("ðŸ“Œ CENÃRIO: [TÃ­tulo Exato do CenÃ¡rio do MongoDB]\n\n");
-        sb.append("âš¡ INTENSIDADE: [Mapear Intensidade baseada na Zona Predominante] | Estabilidade FisiolÃ³gica: ").append(String.format("%.1f", metrics.stdDev())).append(" bpm (Desvio PadrÃ£o)\n\n");
-        sb.append("ðŸ“Š MÃ‰TRICAS: ").append(String.format("%.1f km", metrics.safeDistance())).append(" | ").append(metrics.duracao()).append(" min | FC MÃ©d: ").append(String.format("%.0f", metrics.fcMedia())).append(" bpm | FC Max: ").append(String.format("%.0f", metrics.fcMax())).append(" bpm | Zona Pred: Z").append(metrics.zonaPredominante()).append(" | Efic: ").append(String.format("%.3f", metrics.efficiencyIndex())).append(" | VO2: ").append(String.format("%.1f", metrics.vo2MaxEstimado())).append(" | Pace: ").append(metrics.paceFormatted()).append("\n\n");
+        sb.append("âš¡ INTENSIDADE: [Mapear Intensidade baseada na Zona Predominante] | Estabilidade FisiolÃ³gica: ").append(String.format("%.1f", metrics.sdHr())).append(" bpm (Desvio PadrÃ£o)\n\n");
+        sb.append("ðŸ“Š MÃ‰TRICAS: ").append(String.format("%.1f km", metrics.duracaoMin())).append(" | ").append(" min | FC MÃ©d: ").append(String.format("%.0f", metrics.avgHr())).append(" bpm | FC Max: ").append(String.format("%.0f", metrics.maiorPico())).append(" bpm | Zona Pred: Z")
+                .append(metrics.zonaDominante()).append(" | Efic: ").append(String.format("%.3f", metrics.efficiencyIndex())).append(" | VO2: ").append(String.format("%.1f", metrics.vo2Estimado()))
+                .append(" | Pace: ").append(metrics.paceMedio()).append(" | Altitude: ").append(metrics.ganhoAlt()).append("\n\n");
 
         sb.append("ðŸ“Š ESFORÃ‡O POR ZONA CARDÃACA:\n");
         java.util.Map<Integer, Integer> minBpms = new java.util.HashMap<>();
@@ -3369,14 +3225,14 @@ public class InsightService {
         sb.append("ðŸ“ˆ MÃ‰DIAS DE EFICIÃŠNCIA ACUMULADAS (5 treinos) | DIAS DO ATLETA (").append(resumoDiasAtleta).append("):\n");
         sb.append("â€¢ Base Curta / CenÃ¡rio 1: ").append(String.format("%.3f", mediaEficienciaZ2Curto)).append(" | NÃ­vel ").append(nivelAtualCenario1).append("\n");
         sb.append("â€¢ Tiros / CenÃ¡rio 2: ").append(String.format("%.3f", mediaEficienciaTiros)).append(" | NÃ­vel ").append(nivelAtualCenario2).append("\n");
-        sb.append("â€¢ Base Longa / CenÃ¡rio 1: ").append(String.format("%.3f", mediaEficienciaZ2Longo)).append(" | NÃ­vel ").append(nivelAtualCenario1).append("\n");
+        sb.append("â€¢ Base Longa / CenÃ¡rio 1: ").append(String.format("%.3f", mediaEficienciaZ2Longo)).append(" | NÃ­vel ").append(nivelAtualCenario1).append("\n\n");
 
         sb.append("ðŸ“Š HISTÃ“RICO MÃ‰DIO (10 treinos):\n");
-        sb.append("- VO2 MÃ¡x MÃ©dio: ").append(String.format("%.1f", histVo2Medio)).append(" ml/kg/min\n");
-        sb.append("- FC MÃ¡xima MÃ©dia: ").append(String.format("%.0f", histFcMaxMedia)).append(" bpm\n");
-        sb.append("- FC MÃ©dia Geral: ").append(String.format("%.0f", histFcMediaGeral)).append(" bpm\n");
-        sb.append("- Pace MÃ©dio: ").append(formatSecondsToPace(histPaceMedioSegundos)).append(" min/km\n");
-        sb.append("- EficiÃªncia MÃ©dia: ").append(String.format("%.3f", histEfficiencyIndex)).append(" (m/bpm*min)\n\n");
+        sb.append("- VO2 MÃ¡x MÃ©dio: ").append(String.format("%.1f", histMedio.vo2MaxMedio())).append(" ml/kg/min\n");
+        sb.append("- FC MÃ¡xima MÃ©dia: ").append(histMedio.fcMaximaMedia()).append(" bpm\n");
+        sb.append("- FC MÃ©dia Geral: ").append(histMedio.fcMediaGeral()).append(" bpm\n");
+        sb.append("- Pace MÃ©dio: ").append(histMedio.paceMedioFormatado()).append(" min/km\n");
+        sb.append("- EficiÃªncia MÃ©dia: ").append(String.format("%.3f", histMedio.eficienciaMedia())).append(" (m/bpm*min)\n\n");
 
         if (prescricaoAnterior != null) {
             sb.append("ðŸ“‹ PLANO:\n").append(prescricaoAnterior.getScheduledDate()).append("\n");
@@ -3413,7 +3269,7 @@ public class InsightService {
         sb.append("  - CondiÃ§Ãµes ClimÃ¡ticas: ").append(climaHeader).append("\n");
         sb.append("  - Altimetria Acumulada: +").append(String.format("%.0f", metrics.ganhoAlt())).append("m / -").append(String.format("%.0f", Math.abs(metrics.perdaAlt()))).append("m\n");
         sb.append("  - VariaÃ§Ã£o em Circuito: ").append(String.format("%.0f", metrics.ganhoAlt() + Math.abs(metrics.perdaAlt()))).append("m\n");
-        sb.append("â€¢ Justifique a estabilidade utilizando o Desvio PadrÃ£o de ").append(String.format("%.1f", metrics.stdDev())).append(" bpm e as ").append(picosIntervalados).append(" janelas instÃ¡veis identificadas pelo sistema.\n");
+        sb.append("â€¢ Justifique a estabilidade utilizando o Desvio PadrÃ£o de ").append(String.format("%.1f", metrics.sdHr())).append(" bpm e as ").append(picosIntervalados).append(" janelas instÃ¡veis identificadas pelo sistema.\n");
         sb.append("â€¢ Avalie a presenÃ§a ou ausÃªncia de Pace Drift (desacoplamento cardiovascular) entre a primeira e a segunda metade do treino.\n\n");
 
         sb.append("  - DIRETRIZ DE IMPACTO AMBIENTAL: Em casos de STATUS [CUMPRIDO PARCIALMENTE | NÃƒO CUMPRIDO] ou desempenho excepcional/abaixo do esperado, analise OBRIGATORIAMENTE o impacto direto do ganho/perda de elevaÃ§Ã£o e das condiÃ§Ãµes climÃ¡ticas sobre o ritmo, fadiga e frequÃªncia cardÃ­aca do atleta, utilizando os dados abaixo:\n")
@@ -3425,10 +3281,10 @@ public class InsightService {
                 .append(String.format("%.3f", metrics.efficiencyIndex()))
                 .append(" jÃ¡ matematicamente contempla essa variaÃ§Ã£o altimÃ©trica, mas o custo neuromuscular e tÃ©rmico das subidas/descidas/clima deve ser explicitado no diagnÃ³stico.\n\n");
 
-        sb.append("â€¢ Justifique a estabilidade utilizando o Desvio PadrÃ£o de ").append(String.format("%.1f", metrics.stdDev())).append(" bpm e as ").append(picosIntervalados).append(" picos intervalados identificadas pelo sistema.\n");
+        sb.append("â€¢ Justifique a estabilidade utilizando o Desvio PadrÃ£o de ").append(String.format("%.1f", metrics.sdHr())).append(" bpm e as ").append(picosIntervalados).append(" picos intervalados identificadas pelo sistema.\n");
         sb.append("â€¢ Avalie a presenÃ§a ou ausÃªncia de Pace Drift (desacoplamento cardiovascular) entre a primeira e a segunda metade do treino.\n");
         sb.append("â€¢ CORRELAÃ‡ÃƒO POSITIVA (VO2MÃX x EFIC): Explique como o VO2mÃ¡x estimado de hoje (")
-                .append(String.format("%.1f", metrics.vo2MaxEstimado()))
+                .append(String.format("%.1f", metrics.vo2Estimado()))
                 .append(") se correlaciona positivamente com o Efficiency Index (")
                 .append(String.format("%.3f", metrics.efficiencyIndex()))
                 .append("). Demonstre como a estabilidade do ritmo e o baixo custo cardiovascular por batimento hoje refletem ganhos reais em economia de corrida em relaÃ§Ã£o Ã  sua mÃ©dia histÃ³rica.\n");
@@ -3480,102 +3336,6 @@ public class InsightService {
         return sb.toString();
     }
 
-    public record SessionMetrics(double fcMedia, double fcMax, int duracao, double stdDev, int zonaPredominante,
-                                 double z2Percent, String comportamento, double fcMaxPercentage, double vo2MaxEstimado,
-                                 double ganhoAlt, double perdaAlt, double efficiencyIndex, double safeDistance, String paceFormatted,
-                                 Map<Integer, Double> zonePercentages) {
-    }
-
-    private SessionMetrics calcularMetricasSessao(List<StravaActivity.MinuteAnalysis> analysis, Double distance, Double averageSpeed, UserEntity user) {
-
-        double fcMedia = analysis.stream().map(StravaActivity.MinuteAnalysis::getAverageHeartRate).filter(Objects::nonNull).mapToDouble(Double::doubleValue).average().orElse(0.0);
-        double fcMax = analysis.stream().map(StravaActivity.MinuteAnalysis::getMaxHeartRate).filter(Objects::nonNull).mapToDouble(Double::doubleValue).max().orElse(0.0);
-        int duracao = analysis.size();
-
-        double variance = analysis.stream().map(StravaActivity.MinuteAnalysis::getAverageHeartRate).filter(Objects::nonNull).mapToDouble(m -> Math.pow(m - fcMedia, 2)).average().orElse(0.0);
-        double stdDev = Math.sqrt(variance);
-
-        int hrMax = user.getHrMax();
-        int hrRest = user.getHrResting();
-
-        List<Double> hrData = analysis.stream()
-                .map(StravaActivity.MinuteAnalysis::getAverageHeartRate)
-                .filter(Objects::nonNull)
-                .toList();
-        String hrZoneSource = user.getHrZoneSource();
-        Integer lv1 = user.getZ2MaxBpm();
-        Integer lv2 = user.getZ4MaxBpm();
-
-        Map<Integer, Long> zoneCounts = hrData.stream()
-                .map(bpm -> activityService.resolveZoneForBpm(bpm, hrZoneSource, lv1, lv2, hrMax, hrRest))
-                .filter(z -> z > 0)
-                .collect(Collectors.groupingBy(z -> z, Collectors.counting()));
-
-        long totalMinutos = hrData.size();
-        Map<Integer, Double> zonePercentages = new java.util.HashMap<>();
-        for (int z = 1; z <= 5; z++) {
-            long count = zoneCounts.getOrDefault(z, 0L);
-            double pct = totalMinutos > 0 ? (count * 100.0) / totalMinutos : 0.0;
-            zonePercentages.put(z, pct);
-        }
-
-        int zonaPredominante = zonePercentages.entrySet().stream()
-                .filter(entry -> entry.getKey() > 0)
-                .max((entry1, entry2) -> {
-                    int compare = entry1.getValue().compareTo(entry2.getValue());
-                    if (compare == 0) {
-                        return entry1.getKey().compareTo(entry2.getKey());
-                    }
-                    return compare;
-                })
-                .map(Map.Entry::getKey).orElse(0);
-
-        double z2Percent = zonePercentages.getOrDefault(2, 0.0);
-
-        double firstHalf = analysis.stream().limit(duracao / 2).map(StravaActivity.MinuteAnalysis::getAverageHeartRate).filter(Objects::nonNull).mapToDouble(Double::doubleValue).average().orElse(fcMedia);
-        double secondHalf = analysis.stream().skip(duracao / 2).map(StravaActivity.MinuteAnalysis::getAverageHeartRate).filter(Objects::nonNull).mapToDouble(Double::doubleValue).average().orElse(fcMedia);
-        String comportamento = (secondHalf > firstHalf * 1.05) ? "subindo gradualmente (drift)" : "predominantemente estÃ¡vel";
-
-        double fcMaxPercentage = (fcMax / hrMax) * 100;
-        double vo2MaxEstimado = 15.3 * (fcMax / (double) hrRest);
-
-        double ganhoAlt = 0.0;
-        double perdaAlt = 0.0;
-
-        if (analysis != null && analysis.size() > 1) {
-            for (int i = 1; i < analysis.size(); i++) {
-                Double elevAtual = analysis.get(i).getAverageElevation();
-                Double elevAnterior = analysis.get(i - 1).getAverageElevation();
-
-                if (elevAtual != null && elevAnterior != null) {
-                    double diff = elevAtual - elevAnterior;
-                    if (diff > 0) {
-                        ganhoAlt += diff;
-                    } else if (diff < 0) {
-                        perdaAlt += Math.abs(diff);
-                    }
-                }
-            }
-        }
-
-        double safeDistance = distance != null ? distance : 0.0;
-        // ðŸŽ¯ Calcula o total de metros normalizados com compensaÃ§Ã£o de altimetria (Minetti)
-        double totalMetrosNormalizados = (analysis != null && !analysis.isEmpty())
-                ? analysis.stream().mapToDouble(StravaActivity.MinuteAnalysis::getNormalizedSpeedMpm).sum()
-                : 0.0;
-
-
-        double metrosParaCalculo = totalMetrosNormalizados > 0 ? totalMetrosNormalizados : (safeDistance * 1000.0);
-
-        double efficiencyIndex = (fcMedia > 0 && duracao > 0) ? metrosParaCalculo / (fcMedia * duracao) : 0.0;
-        String paceFormatted = formatSpeedToPace(averageSpeed);
-
-        return new SessionMetrics(
-                fcMedia, fcMax, duracao, stdDev, zonaPredominante, z2Percent,
-                comportamento, fcMaxPercentage, vo2MaxEstimado, ganhoAlt, perdaAlt,
-                efficiencyIndex, safeDistance, paceFormatted, zonePercentages
-        );
-    }
 
     private String extractXmlBlock(String text) {
         Pattern pattern = Pattern.compile("<prescription_data>(.*?)</prescription_data>", Pattern.DOTALL);
@@ -3690,42 +3450,6 @@ public class InsightService {
                     }
                 }
             }
-        }
-    }
-
-    private double calcularMediaEficienciaDaLista(List<ActivitySummaryEntity> lista, int limiteItens) {
-        if (lista == null || lista.isEmpty()) {
-            return 0.0;
-        }
-        return lista.stream()
-                .limit(limiteItens)
-                .mapToDouble(ActivitySummaryEntity::getEfficiencyIndex)
-                .average()
-                .orElse(0.0);
-    }
-
-    private Set<DayOfWeek> parseTrainingDays(String trainingDaysStr) {
-        if (trainingDaysStr == null || trainingDaysStr.isBlank()) {
-            return Set.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
-        }
-        try {
-            return java.util.Arrays.stream(trainingDaysStr.split(","))
-                    .map(String::trim)
-                    .map(String::toUpperCase)
-                    .map(dia -> switch (dia) {
-                        case "SEGUNDA", "SEGUNDA-FEIRA", "MONDAY" -> DayOfWeek.MONDAY;
-                        case "TERÃ‡A", "TERCA", "TERÃ‡A-FEIRA", "TERCA-FEIRA", "TUESDAY" -> DayOfWeek.TUESDAY;
-                        case "QUARTA", "QUARTA-FEIRA", "WEDNESDAY" -> DayOfWeek.WEDNESDAY;
-                        case "QUINTA", "QUINTA-FEIRA", "THURSDAY" -> DayOfWeek.THURSDAY;
-                        case "SEXTA", "SEXTA-FEIRA", "FRIDAY" -> DayOfWeek.FRIDAY;
-                        case "SÃBADO", "SABADO", "SATURDAY" -> DayOfWeek.SATURDAY;
-                        case "DOMINGO", "SUNDAY" -> DayOfWeek.SUNDAY;
-                        default -> DayOfWeek.valueOf(dia);
-                    })
-                    .collect(Collectors.toSet());
-        } catch (Exception e) {
-            log.warn("[USER] Falha ao converter trainingDays ('{}'). Usando padrÃ£o TerÃ§a/Quinta/SÃ¡bado.", trainingDaysStr);
-            return Set.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
         }
     }
 }
@@ -3939,29 +3663,23 @@ ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jacks
 ==========================================
 package jackson.stravafit.service;
 
+import jackson.stravafit.model.ActivityEntity;
 import jackson.stravafit.model.ActivitySummaryEntity;
+import jackson.stravafit.model.StravaActivity;
 import jackson.stravafit.model.UserEntity;
+import jackson.stravafit.model.WeatherData;
+import jackson.stravafit.repository.ActivityRepository;
 import jackson.stravafit.repository.ActivitySummaryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.EnumSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import jackson.stravafit.model.StravaActivity;
-import java.util.DoubleSummaryStatistics;
-import java.util.HashMap;
-import java.util.Objects;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -3973,6 +3691,133 @@ public class PerformanceMetricsService {
     private final OpenMeteoService openMeteoService;
     public static final double DEFAULT_BEGINNER_EI = 0.70;
     private final ActivityService activityService;
+    private final ActivityRepository activityRepository;
+
+    private static final String CLIMA_INDISPONIVEL = "Dados climÃ¡ticos indisponÃ­veis para a sessÃ£o.";
+    private static final int HR_MAX_PADRAO = 185;
+    private static final int HR_REST_PADRAO = 60;
+    private static final String CLIMA_HEADER_INDISPONIVEL = "ðŸŒ¤ï¸ CLIMA DURANTE O TREINO: Dados indisponÃ­veis";
+    private static final int JANELA_CLASSIFICACAO = 3;
+    private static final double DESVIO_PICO_BPM = 8.0;
+    private static final int LIMITE_MEDIA_EI_CENARIO = 5;
+
+    // ------------------------------------------------------------------
+    // Tipos
+    // ------------------------------------------------------------------
+    public record HistoricoCenarios(
+            List<ActivitySummaryEntity> tiros,
+            List<ActivitySummaryEntity> cenario1,
+            List<ActivitySummaryEntity> linhaDoTempo,   // tiros + cenÃ¡rio 1, mais recente primeiro
+            double mediaEIBaseCurta,
+            double mediaEIBaseLonga,
+            double mediaEITiros,
+            double mediaEIUltimos10) {}
+
+    public HistoricoCenarios montarHistoricoCenarios(
+            UserEntity user,
+            Long activityId,
+            ActivitySummaryEntity sessaoAtual,
+            boolean ehTiro) {
+
+        Long userId = user != null ? user.getId() : null;
+        LocalDate dataTreino = sessaoAtual.getStartDate().toLocalDate();
+
+        List<ActivitySummaryEntity> tiros = historicoSemSessaoAtual(userId, 2, activityId, dataTreino);
+        List<ActivitySummaryEntity> cenario1 = historicoSemSessaoAtual(userId, 1, activityId, dataTreino);
+
+        // A sessÃ£o de hoje ainda nÃ£o estÃ¡ no banco: entra na lista do cenÃ¡rio detectado
+        (ehTiro ? tiros : cenario1).add(sessaoAtual);
+
+        Comparator<ActivitySummaryEntity> maisRecentePrimeiro =
+                Comparator.comparing(ActivitySummaryEntity::getStartDate).reversed();
+        tiros.sort(maisRecentePrimeiro);
+        cenario1.sort(maisRecentePrimeiro);
+
+        List<ActivitySummaryEntity> linhaDoTempo = new ArrayList<>(tiros);
+        linhaDoTempo.addAll(cenario1);
+        linhaDoTempo.sort(maisRecentePrimeiro);
+
+        // PapÃ©is dos dias (curta / intensidade / longa) vÃªm de uma Ãºnica regra
+        Map<DayOfWeek, TipoSessaoSemanal> papeis = mapearPapeisDosDias(resolverDiasDeTreinoLista(user));
+
+        return new HistoricoCenarios(
+                tiros,
+                cenario1,
+                linhaDoTempo,
+                calcularMediaEI(filtrarPorPapel(cenario1, papeis, TipoSessaoSemanal.BASE_CURTA)),
+                calcularMediaEI(filtrarPorPapel(cenario1, papeis, TipoSessaoSemanal.BASE_LONGA)),
+                calcularMediaEI(tiros),
+                calcularMediaEI(linhaDoTempo, 10));
+    }
+
+    private List<ActivitySummaryEntity> historicoSemSessaoAtual(
+            Long userId, int cenario, Long activityId, LocalDate dataTreino) {
+        if (userId == null) {
+            return new ArrayList<>();
+        }
+        List<ActivitySummaryEntity> original = activitySummaryRepository
+                .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(userId, cenario);
+        if (original == null) {
+            return new ArrayList<>();
+        }
+        return original.stream()
+                .filter(a -> a != null && a.getStartDate() != null)
+                .filter(a -> !a.getStartDate().toLocalDate().equals(dataTreino))
+                .filter(a -> a.getActivityId() == null || !a.getActivityId().equals(activityId))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    private List<ActivitySummaryEntity> filtrarPorPapel(
+            List<ActivitySummaryEntity> lista,
+            Map<DayOfWeek, TipoSessaoSemanal> papeis,
+            TipoSessaoSemanal papel) {
+        return lista.stream()
+                .filter(a -> papeis.get(a.getStartDate().getDayOfWeek()) == papel)
+                .toList();
+    }
+
+    private double calcularMediaEI(List<ActivitySummaryEntity> lista) {
+        return calcularMediaEI(lista, LIMITE_MEDIA_EI_CENARIO);
+    }
+
+    private double calcularMediaEI(List<ActivitySummaryEntity> lista, int limite) {
+        return lista.stream()
+                .map(ActivitySummaryEntity::getEfficiencyIndex)
+                .filter(ei -> ei != null && ei > 0)
+                .limit(limite)
+                .mapToDouble(Double::doubleValue)
+                .average()
+                .orElse(0.0);
+    }
+    private static final DateTimeFormatter DATA_CURTA = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final int MAX_CHARS_DIAGNOSTICO = 600;   // 0 = sem limite
+
+    public String formatarLinhaDoTempo(List<ActivitySummaryEntity> linhaDoTempo, int limite) {
+        StringBuilder sb = new StringBuilder();
+
+        for (ActivitySummaryEntity a : linhaDoTempo.stream().limit(limite).toList()) {
+            String tipo = (a.getDetectedScenario() != null && a.getDetectedScenario() == 2)
+                    ? "TIROS" : "Z2 / RODAGEM";
+            String ef = a.getEfficiencyIndex() != null
+                    ? String.format("%.3f", a.getEfficiencyIndex().doubleValue()) : "N/D";
+            String fc = a.getAverageHeartRate() != null
+                    ? String.format("%.0f", a.getAverageHeartRate().doubleValue()) : "N/D";
+
+            sb.append(String.format("â€¢ Data: %s (%s) | Efficiency: %s | FC MÃ©d: %s bpm\n",
+                    a.getStartDate().format(DATA_CURTA), tipo, ef, fc));
+
+            String diagnostico = a.getAiAnalysisSummary();
+            if (diagnostico != null && !diagnostico.isBlank()) {
+                String texto = diagnostico.replace('\n', ' ').trim();
+                if (MAX_CHARS_DIAGNOSTICO > 0 && texto.length() > MAX_CHARS_DIAGNOSTICO) {
+                    texto = texto.substring(0, MAX_CHARS_DIAGNOSTICO) + "â€¦";
+                }
+                sb.append("  [DiagnÃ³stico Anterior]: ").append(texto).append("\n");
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
 
     public enum TipoSessaoSemanal {
         BASE_CURTA("Base Curta AerÃ³bica", 1, "CenÃ¡rio 1 â€” Base/AerÃ³bico"),
@@ -4001,6 +3846,107 @@ public class PerformanceMetricsService {
             return rotuloCenario;
         }
     }
+       public record SessionMetrics(
+            double distanciaKm,
+            String paceMedio,
+            double avgHr,
+            double maxHr,
+            double sdHr,
+            double maiorPico,
+            double maiorVariacao,
+            Map<Integer, Double> zonePercentages,
+            int zonaDominante,
+            double z2Percent,
+            double efficiencyIndex,
+            boolean paceDriftPresente,
+            double paceDriftPercent,
+            String resumoMinutoAMinuto,
+            Double vo2Estimado,
+            double ganhoAlt,
+            double perdaAlt,
+            int duracaoMin,
+            String comportamentoCardiaco
+    ) {}
+
+    public record FaixaZonaBpm(int minBpm, int maxBpm) {}
+
+    public record HistoricoMedioMetrics(
+            int quantidadeTreinos,
+            double vo2MaxMedio,
+            int fcMaximaMedia,
+            int fcMediaGeral,
+            String paceMedioFormatado,
+            double eficienciaMedia
+    ) {}
+
+    /** Perfil de FC do usuÃ¡rio, montado uma Ãºnica vez por chamada. */
+    private record PerfilFc(int hrMax, int hrRest, String zoneSource, Integer lv1, Integer lv2) {
+        static PerfilFc de(UserEntity user) {
+            if (user == null) {
+                return new PerfilFc(HR_MAX_PADRAO, HR_REST_PADRAO, null, null, null);
+            }
+            return new PerfilFc(
+                    user.getHrMax() != null ? user.getHrMax() : HR_MAX_PADRAO,
+                    user.getHrResting() != null ? user.getHrResting() : HR_REST_PADRAO,
+                    user.getHrZoneSource(),
+                    user.getZ2MaxBpm(),
+                    user.getZ4MaxBpm());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers compartilhados
+    // ------------------------------------------------------------------
+
+    private static Set<DayOfWeek> diasPadrao() {
+        return EnumSet.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
+    }
+
+    private int resolverZona(double bpm, PerfilFc p) {
+        return activityService.resolveZoneForBpm(bpm, p.zoneSource(), p.lv1(), p.lv2(), p.hrMax(), p.hrRest());
+    }
+
+    /** Usa a zona jÃ¡ calculada no MinuteAnalysis; sÃ³ recalcula se nÃ£o vier preenchida. */
+    private int zonaDoMinuto(StravaActivity.MinuteAnalysis m, PerfilFc perfil) {
+        Integer zonaPronta = m.getZone();
+        if (zonaPronta != null && zonaPronta > 0) {
+            return zonaPronta;
+        }
+        return resolverZona(m.getAverageHeartRate(), perfil);
+    }
+
+    private static double velocidadeMps(double distKm, double tempoMin) {
+        return (distKm > 0 && tempoMin > 0) ? (distKm * 1000.0) / (tempoMin * 60.0) : 0.0;
+    }
+
+    private static double calcularEficiencia(double speedMpm, double avgHr) {
+        return (avgHr > 0 && speedMpm > 0) ? speedMpm / avgHr : 0.0;
+    }
+
+    private static String formatarPaceSegundos(double segPorKm) {
+        int min = (int) (segPorKm / 60);
+        int seg = (int) Math.round(segPorKm % 60);
+        if (seg == 60) {
+            min++;
+            seg = 0;
+        }
+        return String.format("%d:%02d", min, seg);
+    }
+
+    private static void addSePositivo(List<Double> lista, Double v) {
+        if (v != null && v > 0) {
+            lista.add(v);
+        }
+    }
+
+    private double media(List<Double> valores) {
+        return valores.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Planejamento semanal
+    // ------------------------------------------------------------------
+
     public Map<DayOfWeek, TipoSessaoSemanal> mapearPapeisDosDias(List<DayOfWeek> diasOrdenados) {
         Map<DayOfWeek, TipoSessaoSemanal> mapa = new LinkedHashMap<>();
         if (diasOrdenados == null || diasOrdenados.isEmpty()) {
@@ -4013,12 +3959,7 @@ public class PerformanceMetricsService {
             return mapa;
         }
 
-        if (totalDias == 2) {
-            mapa.put(diasOrdenados.get(0), TipoSessaoSemanal.BASE_CURTA);
-            mapa.put(diasOrdenados.get(1), TipoSessaoSemanal.BASE_LONGA);
-            return mapa;
-        }
-
+        // Com 2 dias: Ã­ndice 0 vira BASE_CURTA e o Ãºltimo vira BASE_LONGA (coberto pelo loop)
         int indiceLongao = totalDias - 1;
         int indiceIntensidade = totalDias / 2;
 
@@ -4034,6 +3975,40 @@ public class PerformanceMetricsService {
         }
         return mapa;
     }
+
+    public Set<DayOfWeek> resolverDiasDeTreinoSet(UserEntity user) {
+        if (user == null || user.getTrainingDays() == null || user.getTrainingDays().isBlank()) {
+            return diasPadrao();
+        }
+
+        Set<DayOfWeek> parsed = EnumSet.noneOf(DayOfWeek.class); // jÃ¡ ordena de segunda a domingo
+        for (String token : user.getTrainingDays().split("[,;\\s]+")) {
+            DayOfWeek day = mapTokenToDayOfWeek(token);
+            if (day != null) {
+                parsed.add(day);
+            }
+        }
+        if (parsed.isEmpty()) {
+            return diasPadrao();
+        }
+
+        Integer freq = user.getWeeklyFrequency();
+        if (freq != null && freq > 0 && parsed.size() > freq) {
+            Set<DayOfWeek> limitado = EnumSet.noneOf(DayOfWeek.class);
+            parsed.stream().limit(freq).forEach(limitado::add);
+            return limitado;
+        }
+        return parsed;
+    }
+
+    public List<DayOfWeek> resolverDiasDeTreinoLista(UserEntity user) {
+        return List.copyOf(resolverDiasDeTreinoSet(user));
+    }
+
+    // ------------------------------------------------------------------
+    // Treinos no perÃ­odo
+    // ------------------------------------------------------------------
+
     public List<ActivitySummaryEntity> buscarTreinosNoPeriodo(Long userId, LocalDateTime inicio, LocalDateTime fim) {
         if (userId == null || inicio == null || fim == null) {
             return List.of();
@@ -4058,24 +4033,34 @@ public class PerformanceMetricsService {
         }
         return sb.toString().trim();
     }
-    public record ClassificacaoResultado(String tipoEstimulo, int janelasInstaveis) {}
 
-    public record SessionMetrics(
-            double distanciaKm,
-            String paceMedio,
+    // ------------------------------------------------------------------
+    // MÃ©tricas de sessÃ£o
+    // ------------------------------------------------------------------
+
+    private Double calcularVo2EstimadoSessao(
+            double velocidadeMpm,
             double avgHr,
-            double maxHr,
-            double sdHr,
-            double maiorPico,
-            double maiorVariacao,
-            Map<Integer, Double> zonePercentages,
-            String zonaPredominante,
-            double z2Percent,
-            double efficiencyIndex,
-            boolean paceDriftPresente,
-            double paceDriftPercent,
-            String resumoMinutoAMinuto
-    ) {}
+            Integer hrMax,
+            Integer hrRest) {
+
+        if (velocidadeMpm <= 0 || avgHr <= 0) {
+            return null;
+        }
+
+        // Estimativa base pelo ritmo/velocidade jÃ¡ em m/min
+        double vo2Ritmo = (0.2 * velocidadeMpm) + 3.5;
+
+        // Ajuste pela FC relativa quando FC mÃ¡xima disponÃ­vel
+        double fatorEsforco = 1.0;
+        if (hrMax != null && hrMax > 0) {
+            double fcRelativa = Math.min(1.05, Math.max(0.45, avgHr / hrMax));
+            fatorEsforco = 0.85 + (0.25 * fcRelativa);
+        }
+
+        double vo2Calculado = Math.max(15.0, Math.min(85.0, vo2Ritmo * fatorEsforco));
+        return Math.round(vo2Calculado * 10.0) / 10.0;
+    }
 
     public SessionMetrics calcularMetricasSessao(
             List<StravaActivity.MinuteAnalysis> analysis,
@@ -4085,15 +4070,19 @@ public class PerformanceMetricsService {
 
         double distanciaKm = (distanceMeters != null) ? distanceMeters / 1000.0 : 0.0;
         String paceMedio = formatarPace(averageSpeedMps);
+        double speedMpm = (averageSpeedMps != null && averageSpeedMps > 0) ? averageSpeedMps * 60.0 : 0.0;
+        PerfilFc perfil = PerfilFc.de(user);
 
         if (analysis == null || analysis.isEmpty()) {
+            // Sem FC mÃ©dia o VO2 estimado sempre retornava null, entÃ£o nem chamo o cÃ¡lculo
             return new SessionMetrics(
                     distanciaKm, paceMedio, 0.0, 0.0, 0.0, 0.0, 0.0,
                     Map.of(1, 0.0, 2, 0.0, 3, 0.0, 4, 0.0, 5, 0.0),
-                    "N/A", 0.0, 0.0, false, 0.0, "Sem dados minuto a minuto."
+                    0, 0.0, 0.0, false,
+                    0.0, "Sem dados minuto a minuto.", null,
+                    0.0, 0.0, 0, "N/A"
             );
         }
-
         List<Double> hrData = analysis.stream()
                 .map(StravaActivity.MinuteAnalysis::getAverageHeartRate)
                 .filter(Objects::nonNull)
@@ -4106,11 +4095,10 @@ public class PerformanceMetricsService {
         double avgHr = hrStats.getCount() > 0 ? hrStats.getAverage() : 0.0;
         double maxHr = hrStats.getCount() > 0 ? hrStats.getMax() : 0.0;
 
-        double variancia = hrData.stream()
+        double sdHr = Math.sqrt(hrData.stream()
                 .mapToDouble(hr -> Math.pow(hr - avgHr, 2))
                 .average()
-                .orElse(0.0);
-        double sdHr = Math.sqrt(variancia);
+                .orElse(0.0));
 
         double maiorPico = analysis.stream()
                 .map(StravaActivity.MinuteAnalysis::getMaxHeartRate)
@@ -4121,31 +4109,24 @@ public class PerformanceMetricsService {
 
         double maiorVariacao = 0.0;
         for (int i = 1; i < hrData.size(); i++) {
-            double diff = Math.abs(hrData.get(i) - hrData.get(i - 1));
-            if (diff > maiorVariacao) {
-                maiorVariacao = diff;
-            }
+            maiorVariacao = Math.max(maiorVariacao, Math.abs(hrData.get(i) - hrData.get(i - 1)));
         }
 
-        Integer hrMaxUser = (user != null && user.getHrMax() != null) ? user.getHrMax() : 185;
-        Integer hrRestUser = (user != null && user.getHrResting() != null) ? user.getHrResting() : 60;
-        String hrZoneSource = (user != null) ? user.getHrZoneSource() : null;
-        Integer lv1 = (user != null) ? user.getZ2MaxBpm() : null;
-        Integer lv2 = (user != null) ? user.getZ4MaxBpm() : null;
-
-        Map<Integer, Long> zoneCounts = hrData.stream()
-                .map(bpm -> activityService.resolveZoneForBpm(bpm, hrZoneSource, lv1, lv2, hrMaxUser, hrRestUser))
-                .filter(z -> z > 0)
-                .collect(Collectors.groupingBy(z -> z, Collectors.counting()));
+        // Contagem de zonas reaproveitando a zona jÃ¡ calculada em cada minuto
+        int[] contagemZonas = new int[6];
+        for (StravaActivity.MinuteAnalysis m : analysis) {
+            int z = zonaDoMinuto(m, perfil);
+            if (z >= 1 && z <= 5) {
+                contagemZonas[z]++;
+            }
+        }
 
         long totalMinutos = hrData.size();
         Map<Integer, Double> zonePercentages = new HashMap<>();
         int zonaDom = 1;
         double maiorPct = -1.0;
-
         for (int z = 1; z <= 5; z++) {
-            long count = zoneCounts.getOrDefault(z, 0L);
-            double pct = totalMinutos > 0 ? (count * 100.0) / totalMinutos : 0.0;
+            double pct = totalMinutos > 0 ? (contagemZonas[z] * 100.0) / totalMinutos : 0.0;
             zonePercentages.put(z, pct);
             if (pct > maiorPct) {
                 maiorPct = pct;
@@ -4153,14 +4134,11 @@ public class PerformanceMetricsService {
             }
         }
 
-        String zonaPredominante = totalMinutos > 0
+        String Dominante = totalMinutos > 0
                 ? String.format("Z%d (%.1f%%)", zonaDom, maiorPct)
                 : "N/A";
         double z2Percent = zonePercentages.getOrDefault(2, 0.0);
-
-        double speedMpm = (averageSpeedMps != null && averageSpeedMps > 0) ? averageSpeedMps * 60.0 : 0.0;
-        double efficiencyIndex = (avgHr > 0 && speedMpm > 0) ? (speedMpm / avgHr) : 0.0;
-
+        double efficiencyIndex = calcularEficiencia(speedMpm, avgHr);
         double paceDriftPercent = calcularPaceDriftPercent(analysis);
         boolean paceDriftPresente = paceDriftPercent > 5.0;
 
@@ -4169,58 +4147,103 @@ public class PerformanceMetricsService {
                         m.getMinute(), m.getAverageHeartRate(), m.getZone(), m.getNormalizedPaceMinKm()))
                 .collect(Collectors.joining("\n"));
 
-        return new SessionMetrics(
-                distanciaKm, paceMedio, avgHr, maxHr, sdHr, maiorPico, maiorVariacao,
-                zonePercentages, zonaPredominante, z2Percent, efficiencyIndex,
-                paceDriftPresente, paceDriftPercent, resumoMinutos
-        );
-    }
-
-    public ClassificacaoResultado classificarEstimuloFisiologico(
-            List<StravaActivity.MinuteAnalysis> analysis,
-            UserEntity user) {
-        if (analysis == null || analysis.isEmpty()) {
-            return new ClassificacaoResultado("CenÃ¡rio 1 â€” Base / AerÃ³bico ContÃ­nuo", 0);
-        }
-
-        Integer hrMaxUser = (user != null && user.getHrMax() != null) ? user.getHrMax() : 185;
-        Integer hrRestUser = (user != null && user.getHrResting() != null) ? user.getHrResting() : 60;
-        String hrZoneSource = (user != null) ? user.getHrZoneSource() : null;
-        Integer lv1 = (user != null) ? user.getZ2MaxBpm() : null;
-        Integer lv2 = (user != null) ? user.getZ4MaxBpm() : null;
-
-        int janelasInstaveis = 0;
-        for (StravaActivity.MinuteAnalysis m : analysis) {
-            double bpmMedio = m.getAverageHeartRate();
-            if (bpmMedio > 0) {
-                int zona = activityService.resolveZoneForBpm(
-                        bpmMedio, hrZoneSource, lv1, lv2, hrMaxUser, hrRestUser);
-                if (zona >= 3) {
-                    janelasInstaveis++;
+        double ganhoAlt = 0.0;
+        double perdaAlt = 0.0;
+        for (int i = 1; i < analysis.size(); i++) {
+            Double atual = analysis.get(i).getAverageElevation();
+            Double anterior = analysis.get(i - 1).getAverageElevation();
+            if (atual != null && anterior != null) {
+                double diff = atual - anterior;
+                if (diff > 0) {
+                    ganhoAlt += diff;
+                } else {
+                    perdaAlt -= diff;
                 }
             }
         }
 
-        boolean ehIntenso = janelasInstaveis >= 4;
-        String tipoEstimulo = ehIntenso
-                ? "CenÃ¡rio 2 â€” AnaerÃ³bico / Tiros ou Intensidade"
-                : "CenÃ¡rio 1 â€” Base / AerÃ³bico ContÃ­nuo";
+        Double vo2Estimado = calcularVo2EstimadoSessao(speedMpm, avgHr, perfil.hrMax(), perfil.hrRest());
+        int duracaoMin = analysis.size();
+        int zonaDominante = totalMinutos > 0 ? zonaDom : 0;
+        String comportamento = classificarComportamentoCardiaco(analysis, avgHr);
 
-        return new ClassificacaoResultado(tipoEstimulo, janelasInstaveis);
+        return new SessionMetrics(
+                distanciaKm, paceMedio, avgHr, maxHr, sdHr, maiorPico, maiorVariacao,
+                zonePercentages, zonaDominante, z2Percent, efficiencyIndex,
+                paceDriftPresente, paceDriftPercent, resumoMinutos, vo2Estimado, ganhoAlt, perdaAlt, duracaoMin, comportamento
+        );
+    }
+    private String classificarComportamentoCardiaco(List<StravaActivity.MinuteAnalysis> analysis, double avgHr) {
+        int meio = analysis.size() / 2;
+        double primeira = analysis.stream().limit(meio)
+                .map(StravaActivity.MinuteAnalysis::getAverageHeartRate)
+                .filter(Objects::nonNull).mapToDouble(Double::doubleValue)
+                .average().orElse(avgHr);
+        double segunda = analysis.stream().skip(meio)
+                .map(StravaActivity.MinuteAnalysis::getAverageHeartRate)
+                .filter(Objects::nonNull).mapToDouble(Double::doubleValue)
+                .average().orElse(avgHr);
+        return (segunda > primeira * 1.05) ? "subindo gradualmente (drift)" : "predominantemente estÃ¡vel";
     }
 
+    public static final String ESTIMULO_TIROS = "INTENSO / INTERVALADO (TIROS)";
+    public static final String ESTIMULO_CONTINUO = "CONTÃNUO / ESTÃVEL (RODAGEM OU LONGÃƒO)";
+    public static final String ESTIMULO_INDEFINIDO = "NÃƒO IDENTIFICADO (DADOS INSUFICIENTES)";
+
+    public record ClassificacaoResultado(String tipoEstimulo, int janelasInstaveis) {
+        public boolean ehTiros() {
+            return ESTIMULO_TIROS.equals(tipoEstimulo);
+        }
+    }
+    public ClassificacaoResultado classificarEstimuloFisiologico(
+            List<StravaActivity.MinuteAnalysis> analysis,
+            UserEntity user) {
+
+        if (analysis == null || analysis.size() < 5) {
+            return new ClassificacaoResultado(ESTIMULO_INDEFINIDO, 0);
+        }
+
+        List<Double> fcs = analysis.stream()
+                .map(StravaActivity.MinuteAnalysis::getAverageHeartRate)
+                .filter(Objects::nonNull)
+                .toList();
+
+        if (fcs.size() < JANELA_CLASSIFICACAO) {
+            return new ClassificacaoResultado(ESTIMULO_CONTINUO, 0);
+        }
+
+        int picos = 0;
+        for (int i = 0; i <= fcs.size() - JANELA_CLASSIFICACAO; i++) {
+            List<Double> janela = fcs.subList(i, i + JANELA_CLASSIFICACAO);
+            double mediaJanela = media(janela);
+            double desvio = Math.sqrt(janela.stream()
+                    .mapToDouble(fc -> Math.pow(fc - mediaJanela, 2))
+                    .average()
+                    .orElse(0.0));
+            if (desvio >= DESVIO_PICO_BPM) {
+                picos++;
+            }
+        }
+
+        double fcMax = analysis.stream()
+                .map(StravaActivity.MinuteAnalysis::getMaxHeartRate)
+                .filter(Objects::nonNull)
+                .mapToDouble(Double::doubleValue)
+                .max()
+                .orElse(0.0);
+        double amplitude = fcMax - media(fcs);
+
+        log.info("[CLASSIFICADOR] Picos instÃ¡veis (>=8bpm): {} | Amplitude (Max - MÃ©dia): {} bpm",
+                picos, String.format("%.1f", amplitude));
+
+        boolean intenso = picos >= 6 || (amplitude >= 20.0 && picos >= 3);
+        return new ClassificacaoResultado(intenso ? ESTIMULO_TIROS : ESTIMULO_CONTINUO, picos);
+    }
     private String formatarPace(Double averageSpeedMps) {
         if (averageSpeedMps == null || averageSpeedMps <= 0) {
             return "0:00 /km";
         }
-        double paceDecimal = (1000.0 / averageSpeedMps) / 60.0;
-        int minutos = (int) paceDecimal;
-        int segundos = (int) Math.round((paceDecimal - minutos) * 60.0);
-        if (segundos == 60) {
-            minutos++;
-            segundos = 0;
-        }
-        return String.format("%d:%02d /km", minutos, segundos);
+        return formatarPaceSegundos(1000.0 / averageSpeedMps) + " /km";
     }
 
     private double calcularPaceDriftPercent(List<StravaActivity.MinuteAnalysis> analysis) {
@@ -4249,38 +4272,63 @@ public class PerformanceMetricsService {
                 .mapToDouble(Double::doubleValue)
                 .average()
                 .orElse(0.0);
-        return (avgHr > 0 && avgSpeedMpm > 0) ? (avgSpeedMpm / avgHr) : 0.0;
+        return calcularEficiencia(avgSpeedMpm, avgHr);
     }
-        public Set<DayOfWeek> resolverDiasDeTreinoSet(UserEntity user) {
-        if (user == null || user.getTrainingDays() == null || user.getTrainingDays().isBlank()) {
-            return EnumSet.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
+
+    // ------------------------------------------------------------------
+    // HistÃ³rico mÃ©dio
+    // ------------------------------------------------------------------
+
+    public HistoricoMedioMetrics calcularHistoricoMedio(Long userId, int hrMaxFallback, int hrRestFallback) {
+        HistoricoMedioMetrics vazio = new HistoricoMedioMetrics(0, 0.0, 0, 0, "0:00", 0.0);
+        if (userId == null) {
+            return vazio;
         }
 
-        Set<DayOfWeek> parsed = new LinkedHashSet<>();
-        for (String token : user.getTrainingDays().split("[,;\\s]+")) {
-            DayOfWeek day = mapTokenToDayOfWeek(token);
-            if (day != null) {
-                parsed.add(day);
+        List<ActivityEntity> treinos = activityRepository.findTop10ByUserIdOrderByStartDateDesc(userId);
+        if (treinos == null || treinos.isEmpty()) {
+            return vazio;
+        }
+
+        List<Double> vo2s = new ArrayList<>();
+        List<Double> fcsMax = new ArrayList<>();
+        List<Double> fcsMedia = new ArrayList<>();
+        List<Double> paces = new ArrayList<>();   // segundos por km
+        List<Double> efs = new ArrayList<>();
+
+        for (ActivityEntity a : treinos) {
+            if (a == null) {
+                continue;
             }
+
+            double distKm   = a.getDistanceKm() != null ? a.getDistanceKm() : 0.0;
+            double tempoMin = a.getTotalTimeMinutes() != null ? a.getTotalTimeMinutes() : 0.0;
+            double fcMed    = a.getAverageHeartRate() != null ? a.getAverageHeartRate() : 0.0;
+            double fcMax    = a.getMaxHeartRate() != null ? a.getMaxHeartRate() : hrMaxFallback;
+
+            double speedMps = velocidadeMps(distKm, tempoMin);
+            double speedMpm = speedMps * 60.0;
+
+            addSePositivo(vo2s, calcularVo2EstimadoSessao(speedMpm, fcMed, (int) Math.round(fcMax), hrRestFallback));
+            addSePositivo(fcsMax, fcMax);
+            addSePositivo(fcsMedia, fcMed);
+            addSePositivo(paces, speedMps > 0 ? 1000.0 / speedMps : 0.0);
+            addSePositivo(efs, calcularEficiencia(speedMpm, fcMed));
         }
 
-        if (parsed.isEmpty()) {
-            return EnumSet.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
-        }
-
-        List<DayOfWeek> ordered = new ArrayList<>(parsed);
-        ordered.sort(Comparator.comparingInt(DayOfWeek::getValue));
-
-        if (user.getWeeklyFrequency() != null && user.getWeeklyFrequency() > 0 && ordered.size() > user.getWeeklyFrequency()) {
-            ordered = ordered.subList(0, user.getWeeklyFrequency());
-        }
-
-        return new LinkedHashSet<>(ordered);
+        return new HistoricoMedioMetrics(
+                treinos.size(),
+                Math.round(media(vo2s) * 10.0) / 10.0,
+                (int) Math.round(media(fcsMax)),
+                (int) Math.round(media(fcsMedia)),
+                formatarPaceSegundos(media(paces)),
+                Math.round(media(efs) * 1000.0) / 1000.0
+        );
     }
 
-    public List<DayOfWeek> resolverDiasDeTreinoLista(UserEntity user) {
-        return Collections.unmodifiableList(new ArrayList<>(resolverDiasDeTreinoSet(user)));
-    }
+    // ------------------------------------------------------------------
+    // EI por dia/cenÃ¡rio e nÃ­vel
+    // ------------------------------------------------------------------
 
     public double calcularMediaEIPorDiaEScenario(
             Long userId,
@@ -4316,28 +4364,7 @@ public class PerformanceMetricsService {
                 .average()
                 .orElse(fallbackEI);
     }
-    public String obterResumoClimaSessao(Double latitude, Double longitude, ZonedDateTime activityDate) {
-        if (latitude == null || longitude == null || activityDate == null) {
-            return "Dados climÃ¡ticos indisponÃ­veis para a sessÃ£o.";
-        }
 
-        try {
-            LocalDateTime dataLocal = activityDate.toLocalDateTime();
-            jackson.stravafit.model.WeatherData weatherData =
-                    openMeteoService.getWeatherForLocation(latitude, longitude, dataLocal);
-            if (weatherData == null) {
-                return "Dados climÃ¡ticos indisponÃ­veis para a sessÃ£o.";
-            }
-            String clima = weatherData.toString();
-            if (clima.isBlank()) {
-                return "Dados climÃ¡ticos indisponÃ­veis para a sessÃ£o.";
-            }
-            return clima;
-        } catch (Exception ex) {
-            log.warn("Falha ao consultar clima histÃ³rico via OpenMeteoService: {}", ex.getMessage());
-            return "Dados climÃ¡ticos indisponÃ­veis para a sessÃ£o.";
-        }
-    }
     public double calcularMediaEIPorDiaEScenario(
             Long userId,
             int cenario,
@@ -4345,21 +4372,37 @@ public class PerformanceMetricsService {
             int limiteTreinos) {
         return calcularMediaEIPorDiaEScenario(userId, cenario, diaDaSemana, limiteTreinos, DEFAULT_BEGINNER_EI);
     }
-    private double[] obterCortesNivel(String gender, String goalCategory, int cenario) {
+
+    /** Recebe o objetivo jÃ¡ normalizado (ver calcularNivelPorEI). */
+    private double[] obterCortesNivel(String gender, String goal, int cenario) {
         boolean isFemale = "FEMALE".equalsIgnoreCase(gender);
-        String goal = normalizarObjetivo(goalCategory);
 
-        if ("HIGH_PERFORMANCE".equals(goal) && cenario == 2) {
+        if (cenario == 2) {
+            if ("HIGH_PERFORMANCE".equals(goal)) {
+                return isFemale
+                        ? new double[]{0.74, 0.80, 0.86, 0.92, 0.98, 1.04, 1.10, 1.15, 1.20}
+                        : new double[]{0.75, 0.81, 0.87, 0.93, 0.99, 1.05, 1.10, 1.15, 1.21};
+            }
             return isFemale
-                    ? new double[]{0.74, 0.80, 0.86, 0.92, 0.98, 1.04, 1.10, 1.15, 1.19}
-                    : new double[]{0.75, 0.81, 0.87, 0.93, 0.99, 1.05, 1.10, 1.15, 1.20};
+                    ? new double[]{0.74, 0.79, 0.84, 0.89, 0.94, 0.99, 1.04, 1.09, 1.14, 1.17, 1.20}
+                    : new double[]{0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.18, 1.20};
         }
 
-        if (isFemale) {
-            return new double[]{0.74, 0.79, 0.84, 0.89, 0.94, 0.99, 1.03, 1.07, 1.11, 1.15, 1.19};
+        // CenÃ¡rio 1 (AerÃ³bico â€” 11 cortes para nÃ­veis 2 a 12)
+        if (isFemale && "ROUTINE_CONSISTENCY".equals(goal)) {
+            return new double[]{0.74, 0.79, 0.84, 0.89, 0.94, 0.99, 1.03, 1.07, 1.10, 1.12, 1.14};
+        }
+        if (isFemale && "CARDIO_LONGEVITY".equals(goal)) {
+            return new double[]{0.74, 0.79, 0.84, 0.89, 0.95, 1.00, 1.05, 1.10, 1.14, 1.17, 1.20};
+        }
+        if (isFemale && "HIGH_PERFORMANCE".equals(goal)) {
+            return new double[]{0.74, 0.79, 0.84, 0.90, 0.95, 1.00, 1.05, 1.10, 1.14, 1.17, 1.20};
         }
 
-        return new double[]{0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.04, 1.08, 1.12, 1.16, 1.20};
+        if ("ROUTINE_CONSISTENCY".equals(goal)) {
+            return new double[]{0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.04, 1.08, 1.11, 1.13, 1.15};
+        }
+        return new double[]{0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.14, 1.17, 1.20};
     }
 
     private String normalizarObjetivo(String goalCategory) {
@@ -4381,6 +4424,51 @@ public class PerformanceMetricsService {
         }
         return 1;
     }
+
+    // ------------------------------------------------------------------
+    // Clima
+    // ------------------------------------------------------------------
+
+    public record ClimaSessao(String header, Double latitude, Double longitude,
+                              LocalDateTime inicioLocal, boolean disponivel) {}
+
+    public ClimaSessao obterClimaSessao(StravaActivity activity) {
+        if (activity == null) {
+            return new ClimaSessao(CLIMA_HEADER_INDISPONIVEL, null, null, null, false);
+        }
+
+        Double lat = activity.getLatitude();
+        Double lng = activity.getLongitude();
+        LocalDateTime inicio = parseInicioLocal(activity.getStartDateLocal());
+
+        if (lat != null && lng != null && inicio != null) {
+            try {
+                WeatherData weather = openMeteoService.getWeatherForLocation(lat, lng, inicio);
+                if (weather != null && weather.hasData()) {
+                    return new ClimaSessao(weather.toTelegramFormat(), lat, lng, inicio, true);
+                }
+            } catch (Exception ex) {
+                log.warn("[CLIMA] Falha ao consultar clima: {}", ex.getMessage());
+            }
+        }
+        return new ClimaSessao(CLIMA_HEADER_INDISPONIVEL, lat, lng, inicio, false);
+    }
+    /** start_date_local do Strava vem como hora local com um "Z" que nÃ£o Ã© UTC real. */
+    private LocalDateTime parseInicioLocal(String startDateLocal) {
+        if (startDateLocal == null || startDateLocal.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(startDateLocal.replace("Z", ""), DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        } catch (Exception e) {
+            log.warn("[CLIMA] Falha ao converter data da atividade: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Parsing de dias
+    // ------------------------------------------------------------------
 
     private DayOfWeek mapTokenToDayOfWeek(String rawToken) {
         if (rawToken == null || rawToken.isBlank()) {
@@ -4404,7 +4492,6 @@ public class PerformanceMetricsService {
             }
         };
     }
-
 }
 
 

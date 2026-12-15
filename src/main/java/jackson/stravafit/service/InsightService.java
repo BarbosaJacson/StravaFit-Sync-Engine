@@ -104,7 +104,7 @@ public class InsightService {
         Double averageSpeed = activity.getAverageSpeed() != null ? activity.getAverageSpeed() * 3.6 : 0.0; // km/h
         ZonedDateTime activityDate = parseToZonedDateTime(dateStr);
         LocalDate dataTreino = activityDate.toLocalDate();
-        String proximoTreinoData = calcularProximaDataTreino(
+        String proximoTreinoData = performanceMetricsService.calcularProximaDataTreino(
                 activityDate, performanceMetricsService.resolverDiasDeTreinoSet(user));
         PerformanceMetricsService.SessionMetrics metrics = performanceMetricsService.calcularMetricasSessao(
                 analysis, activity.getDistance(), activity.getAverageSpeed(), user);
@@ -355,29 +355,30 @@ public class InsightService {
         sb.append("🌤️ CLIMA: ").append(climaHeader).append("\n\n");
         sb.append("📌 CENÁRIO: [Título Exato do Cenário do MongoDB]\n\n");
         sb.append("⚡ INTENSIDADE: [Mapear Intensidade baseada na Zona Predominante] | Estabilidade Fisiológica: ").append(String.format("%.1f", metrics.sdHr())).append(" bpm (Desvio Padrão)\n\n");
-        sb.append("📊 MÉTRICAS: ").append(String.format("%.1f km", metrics.duracaoMin())).append(" | ").append(" min | FC Méd: ").append(String.format("%.0f", metrics.avgHr())).append(" bpm | FC Max: ").append(String.format("%.0f", metrics.maiorPico())).append(" bpm | Zona Pred: Z")
-                .append(metrics.zonaDominante()).append(" | Efic: ").append(String.format("%.3f", metrics.efficiencyIndex())).append(" | VO2: ").append(String.format("%.1f", metrics.vo2Estimado()))
-                .append(" | Pace: ").append(metrics.paceMedio()).append(" | Altitude: ").append(metrics.ganhoAlt()).append("\n\n");
+        sb.append("📊 MÉTRICAS: ")
+                .append(String.format("%.1f km", metrics.distanciaKm()))
+                .append(" | ")
+                .append(String.format("%d min", metrics.duracaoMin()))
+                .append(" | FC Méd: ")
+                .append(String.format("%.0f", metrics.avgHr()))
+                .append(" bpm | FC Max: ")
+                .append(String.format("%.0f", metrics.maiorPico()))
+                .append(" bpm | Zona Pred: Z").append(metrics.zonaDominante())
+                .append(" | Efic: ").append(String.format("%.3f", metrics.efficiencyIndex()))
+                .append(" | VO2: ").append(String.format("%.1f", metrics.vo2Estimado()))
+                .append(" | Pace: ").append(metrics.paceMedio())
+                .append(" | Altitude: ").append(metrics.ganhoAlt()).append("\n\n");
 
         sb.append("📊 ESFORÇO POR ZONA CARDÍACA:\n");
-        java.util.Map<Integer, Integer> minBpms = new java.util.HashMap<>();
-        java.util.Map<Integer, Integer> maxBpms = new java.util.HashMap<>();
-        String hrZoneSource = user.getHrZoneSource();
-        Integer lv1 = user.getZ2MaxBpm();
-        Integer lv2 = user.getZ4MaxBpm();
-
-        for (int bpm = Math.min(50, hrRest); bpm <= hrMax; bpm++) {
-            int z = activityService.resolveZoneForBpm(bpm, hrZoneSource, lv1, lv2, hrMax, hrRest);
-            if (z >= 1 && z <= 5) {
-                if (bpm < minBpms.getOrDefault(z, Integer.MAX_VALUE)) minBpms.put(z, bpm);
-                if (bpm > maxBpms.getOrDefault(z, 0)) maxBpms.put(z, bpm);
-            }
-        }
+        Map<Integer, PerformanceMetricsService.FaixaZonaBpm> faixasZona =
+                performanceMetricsService.obterFaixasZonaBpm(user);
         Map<Integer, Double> zonePercentages = metrics.zonePercentages();
+
         for (int zona = 1; zona <= 5; zona++) {
             double pct = zonePercentages.getOrDefault(zona, 0.0);
-            int bpmMin = minBpms.getOrDefault(zona, 0);
-            int bpmMax = maxBpms.getOrDefault(zona, 0);
+            PerformanceMetricsService.FaixaZonaBpm faixa = faixasZona.get(zona);
+            int bpmMin = (faixa != null) ? faixa.minBpm() : 0;
+            int bpmMax = (faixa != null) ? faixa.maxBpm() : 0;
 
             String descricaoZona = switch (zona) {
                 case 1 -> String.format("Z-1 (Ativa / Recuperação) [%d - %d bpm]", bpmMin, bpmMax);
@@ -504,26 +505,6 @@ public class InsightService {
 
         return sb.toString();
     }
-
-
-    private String extractXmlBlock(String text) {
-        Pattern pattern = Pattern.compile("<prescription_data>(.*?)</prescription_data>", Pattern.DOTALL);
-        Matcher matcher = pattern.matcher(text);
-        if (matcher.find()) {
-            return matcher.group(0);
-        }
-        return null;
-    }
-
-    private String extractTagValue(String xml, String tag) {
-        Pattern pattern = Pattern.compile("<" + tag + ">(.*?)</" + tag + ">");
-        Matcher matcher = pattern.matcher(xml);
-        if (matcher.find()) {
-            return matcher.group(1).trim();
-        }
-        return null;
-    }
-
     private String removeXmlBlock(String text) {
         if (text == null) return "";
         return text.replaceAll("(?s)<prescription_data>.*?</prescription_data>", "").trim();
@@ -532,57 +513,6 @@ public class InsightService {
     private String sanitizeOutput(String text) {
         if (text == null) return "";
         return text.replaceAll("[*#`]", "").trim();
-    }
-
-    private String formatSpeedToPace(Double speedKmH) {
-        if (speedKmH == null || speedKmH == 0) return "N/A";
-        double totalSeconds = 3600 / speedKmH;
-        long minutes = (long) (totalSeconds / 60);
-        long seconds = (long) (totalSeconds % 60);
-        return String.format("%d:%02d min/km", minutes, seconds);
-    }
-
-    private String formatSecondsToPace(double totalSeconds) {
-        if (totalSeconds <= 0) return "N/A";
-        long minutes = (long) (totalSeconds / 60);
-        long seconds = (long) (totalSeconds % 60);
-        return String.format("%d:%02d", minutes, seconds);
-    }
-
-    private String calcularProximaDataTreino(ZonedDateTime date, Set<DayOfWeek> diasDeTreino) {
-        LocalDate today = LocalDate.now(ZONE_SP);
-        LocalDate baseDate = (date != null && !date.toLocalDate().isBefore(today))
-                ? date.toLocalDate()
-                : today;
-        LocalDate dataIteracao = baseDate.plusDays(1);
-
-        Set<DayOfWeek> diasValidos = (diasDeTreino != null && !diasDeTreino.isEmpty())
-                ? diasDeTreino
-                : Set.of(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY);
-
-        int tentativas = 0;
-        while (!diasValidos.contains(dataIteracao.getDayOfWeek()) && tentativas < 7) {
-            dataIteracao = dataIteracao.plusDays(1);
-            tentativas++;
-        }
-
-        return dataIteracao.format(NEXT_WORKOUT_FORMATTER.withLocale(java.util.Locale.forLanguageTag("pt-BR")));
-    }
-
-    private int determinarCenarioAlvo(DayOfWeek diaAgendado, Set<DayOfWeek> diasDoAtleta) {
-        if (diasDoAtleta == null || diasDoAtleta.isEmpty()) {
-            return 1;
-        }
-
-        if (diasDoAtleta.size() == 1) {
-            return 1;
-        }
-
-        List<DayOfWeek> diasOrdenados = diasDoAtleta.stream()
-                .sorted(Comparator.comparingInt(DayOfWeek::getValue))
-                .toList();
-
-        return (diaAgendado == diasOrdenados.get(0)) ? 2 : 1;
     }
 
     private LocalDate parseNextWorkoutDate(String proximoTreinoData) {
