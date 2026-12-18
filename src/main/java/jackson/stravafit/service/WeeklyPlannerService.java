@@ -2,10 +2,7 @@ package jackson.stravafit.service;
 
 import jackson.stravafit.client.GeminiClient;
 import jackson.stravafit.client.TelegramClient;
-import jackson.stravafit.model.ActivitySummaryEntity;
-import jackson.stravafit.model.UserEntity;
-import jackson.stravafit.model.UserGoalEntity;
-import jackson.stravafit.model.WorkoutPrescriptionEntity;
+import jackson.stravafit.model.*;
 import jackson.stravafit.repository.ActivitySummaryRepository;
 import jackson.stravafit.repository.UserGoalRepository;
 import jackson.stravafit.repository.UserRepository;
@@ -22,12 +19,7 @@ import java.time.LocalTime;
 import java.time.Period;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,25 +36,13 @@ public class WeeklyPlannerService {
     private final TelegramClient telegramClient;
     private final UserGoalRepository userGoalRepository;
     private final UserGoalService userGoalService;
-
+    private final PerformanceMetricsService performanceMetricsService;
+    private  final Gender gender;
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
     public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
 
-    private enum TipoSessaoSemanal {
-        BASE_CURTA(1, "Base Curta / Cenário 1 (Meio de Semana)"),
-        INTENSIDADE_TIROS(2, "Tiros / Intensidade / Cenário 2 (Meio de Semana)"),
-        BASE_LONGA(1, "Base Longa / Longão / Cenário 1 (Fim de Semana)");
-
-        final int cenario;
-        final String descricao;
-
-        TipoSessaoSemanal(int cenario, String descricao) {
-            this.cenario = cenario;
-            this.descricao = descricao;
-        }
-    }
-
+    //Planejamento do usuário em dias e tipo
     @Transactional
     public void gerenciarPlanejamentoSemanalParaUsuario(UserEntity user) {
         log.info("[WEEKLY PLANNER] Gerando planejamento semanal para o atleta: {} (ID: {})", user.getName(), user.getId());
@@ -111,7 +91,7 @@ public class WeeklyPlannerService {
                 "Programação semanal gerada com sucesso para o período de " + inicioSemanaAlvo + " a " + fimSemanaAlvo + "."
         );
     }
-
+    //Busca treinos realizados na semana anterior para análise e programação da próxima semana.
     public List<ActivitySummaryEntity> buscarTreinosSemanaAnterior(Long userId) {
         LocalDate hoje = LocalDate.now(ZONE_SP);
 
@@ -125,93 +105,22 @@ public class WeeklyPlannerService {
         return activitySummaryRepository.findByUserIdAndStartDateBetweenOrderByStartDateAsc(userId, inicioSemana, fimSemana);
     }
 
-    private Map<DayOfWeek, TipoSessaoSemanal> mapearPapeisDosDias(List<DayOfWeek> diasConfigurados) {
-        Map<DayOfWeek, TipoSessaoSemanal> mapa = new LinkedHashMap<>();
-        List<DayOfWeek> diasUteis = diasConfigurados.stream()
-                .filter(d -> d != DayOfWeek.SATURDAY && d != DayOfWeek.SUNDAY)
-                .toList();
-        List<DayOfWeek> fimDeSemana = diasConfigurados.stream()
-                .filter(d -> d == DayOfWeek.SATURDAY || d == DayOfWeek.SUNDAY)
-                .toList();
-
-        // Fim de semana: prioriza Base Longa (longão)
-        for (int i = 0; i < fimDeSemana.size(); i++) {
-            DayOfWeek diaFds = fimDeSemana.get(i);
-            mapa.put(diaFds, i == 0 ? TipoSessaoSemanal.BASE_LONGA : TipoSessaoSemanal.BASE_CURTA);
-        }
-
-        // Meio de semana:
-        // - Se houver apenas 1 dia útil (ex.: 2 treinos na semana = 1 meio + 1 fds), prioriza Intensidade/Tiros
-        // - Se houver 2+ dias úteis, alterna Base Curta e Intensidade/Tiros (e assume Base Longa se não houver fds)
-        for (int i = 0; i < diasUteis.size(); i++) {
-            DayOfWeek diaUtil = diasUteis.get(i);
-            if (diasUteis.size() == 1) {
-                mapa.put(diaUtil, TipoSessaoSemanal.INTENSIDADE_TIROS);
-            } else if (fimDeSemana.isEmpty() && i == diasUteis.size() - 1) {
-                mapa.put(diaUtil, TipoSessaoSemanal.BASE_LONGA);
-            } else {
-                mapa.put(diaUtil, (i % 2 == 1) ? TipoSessaoSemanal.INTENSIDADE_TIROS : TipoSessaoSemanal.BASE_CURTA);
-            }
-        }
-
-        Map<DayOfWeek, TipoSessaoSemanal> ordenado = new LinkedHashMap<>();
-        for (DayOfWeek d : diasConfigurados) {
-            ordenado.put(d, mapa.getOrDefault(d, TipoSessaoSemanal.BASE_CURTA));
-        }
-        return ordenado;
+    public Map<DayOfWeek, PerformanceMetricsService.TipoSessaoSemanal> getMapaOrdenado(UserEntity user) {
+        Set<DayOfWeek> diasSet = performanceMetricsService.resolverDiasDeTreinoSet(user);
+        List<DayOfWeek> diasOrdenados = new ArrayList<>(diasSet);
+        return performanceMetricsService.mapearPapeisDosDias(diasOrdenados);
     }
 
-    private int determinarNivelPorEI(double mediaEI, String gender, String goalCategory, int cenario) {
-        int nivelMaximo = (cenario == 2) ? 10 : 12;
-        double[] cortes = obterCortesNivel(gender, goalCategory, cenario);
+    //Obter cortes de niveis.
+    public double[] buscarCortesDoAtleta(UserEntity user, String goalCategory, int cenario) {
+        String gender = (user != null && user.getGender() != null) ? user.getGender().name() : "MALE";
+        String goal = (goalCategory != null && !goalCategory.isBlank())
+                ? goalCategory.trim().toUpperCase()
+                : "ROUTINE_CONSISTENCY";
 
-        for (int i = cortes.length - 1; i >= 0; i--) {
-            if (mediaEI >= cortes[i]) {
-                return Math.min(nivelMaximo, i + 2);
-            }
-        }
-        return 1;
+        return performanceMetricsService.obterCortesNivel(gender, goal, cenario);
     }
 
-    private double[] obterCortesNivel(String gender, String goalCategory, int cenario) {
-        boolean isFemale = "FEMALE".equalsIgnoreCase(gender);
-        String goal = goalCategory != null ? goalCategory.trim().toUpperCase() : "ROUTINE_CONSISTENCY";
-
-        if (isFemale && "ROUTINE_CONSISTENCY".equals(goal) && cenario == 1) {
-            return new double[]{0.98, 1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.11, 1.13};
-        }
-        if (isFemale && "CARDIO_LONGEVITY".equals(goal) && cenario == 1) {
-            return new double[]{1.01, 1.03, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
-        }
-        if (isFemale && "HIGH_PERFORMANCE".equals(goal) && cenario == 1) {
-            return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
-        }
-        if (isFemale && cenario == 2) {
-            return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.19};
-        }
-        if ("HIGH_PERFORMANCE".equals(goal) && cenario == 2) {
-            return new double[]{1.05, 1.07, 1.09, 1.12, 1.14, 1.16, 1.18, 1.20, 1.21};
-        }
-        return new double[]{1.00, 1.02, 1.05, 1.07, 1.10, 1.12, 1.15, 1.17, 1.20};
-    }
-
-    private double calcularMediaEIDosUltimos5Dias(
-            List<ActivitySummaryEntity> historicoCenario,
-            DayOfWeek diaDaSemana) {
-        if (historicoCenario == null || historicoCenario.isEmpty() || diaDaSemana == null) {
-            return 1.00;
-        }
-        List<ActivitySummaryEntity> ultimosDoDia = historicoCenario.stream()
-                .filter(a -> a.getStartDate() != null && a.getStartDate().getDayOfWeek() == diaDaSemana)
-                .limit(5)
-                .toList();
-
-        return ultimosDoDia.stream()
-                .filter(a -> a.getEfficiencyIndex() != null)
-                .mapToDouble(ActivitySummaryEntity::getEfficiencyIndex)
-                .average()
-                .orElse(1.00);
-    }
 
     public String gerarPrescricaoSemanalIA(UserEntity user, List<ActivitySummaryEntity> treinosAnteriores) {
         LocalDate hoje = LocalDate.now(ZONE_SP);
@@ -219,16 +128,8 @@ public class WeeklyPlannerService {
                 ? hoje.plusDays(1)
                 : hoje.with(DayOfWeek.MONDAY);
 
-        List<DayOfWeek> diasConfigurados = resolverDiasDeTreino(user.getTrainingDays());
-        Integer frequenciaSemanal = user.getWeeklyFrequency();
-        if (frequenciaSemanal != null && frequenciaSemanal > 0 && diasConfigurados.size() > frequenciaSemanal) {
-            diasConfigurados = diasConfigurados.subList(0, frequenciaSemanal);
-        }
-
-        List<ActivitySummaryEntity> listaTiros = activitySummaryRepository
-                .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(user.getId(), 2);
-        List<ActivitySummaryEntity> listaCenario1 = activitySummaryRepository
-                .findTop10ByUserIdAndDetectedScenarioOrderByStartDateDesc(user.getId(), 1);
+        // Substitui resolverDiasDeTreino(...) + subList(weeklyFrequency) pela PMS
+        List<DayOfWeek> diasConfigurados = performanceMetricsService.resolverDiasDeTreinoLista(user);
 
         String gender = user.getGender() != null ? user.getGender().name() : "MALE";
         String goalCategory = userGoalRepository
@@ -236,20 +137,23 @@ public class WeeklyPlannerService {
                 .map(g -> g.getCategory() != null ? g.getCategory().name() : "ROUTINE_CONSISTENCY")
                 .orElse("ROUTINE_CONSISTENCY");
 
-        Map<DayOfWeek, TipoSessaoSemanal> papeisPorDia = mapearPapeisDosDias(diasConfigurados);
+        Map<DayOfWeek, PerformanceMetricsService.TipoSessaoSemanal> papeisPorDia = getMapaOrdenado(user);
         Map<DayOfWeek, Double> mediasEIPorDia = new LinkedHashMap<>();
         Map<DayOfWeek, Integer> niveisPorDia = new LinkedHashMap<>();
+        Map<DayOfWeek, Integer> cenariosPorDia = new LinkedHashMap<>();
 
         for (DayOfWeek dia : diasConfigurados) {
-            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
-            int cenarioDia = papelDia.cenario;
-            List<ActivitySummaryEntity> baseHistorico = (cenarioDia == 2) ? listaTiros : listaCenario1;
-            double mediaDia = calcularMediaEIDosUltimos5Dias(baseHistorico, dia);
-            int nivelDia = determinarNivelPorEI(mediaDia, gender, goalCategory, cenarioDia);
+            PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(
+                    dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = papelDia.getCenario();
+            double mediaDia = performanceMetricsService.calcularMediaEIPorDiaEScenario(
+                    user.getId(), cenarioDia, dia, 5, 1.00);
+            int nivelDia = performanceMetricsService.calcularNivelPorEI(mediaDia, gender, goalCategory, cenarioDia);
+
+            cenariosPorDia.put(dia, cenarioDia);
             mediasEIPorDia.put(dia, mediaDia);
             niveisPorDia.put(dia, nivelDia);
         }
-
         String scientificContext = knowledgeService.getScientificContext(user.getGender());
         String fonteZonas = "EXAM".equalsIgnoreCase(user.getHrZoneSource())
                 ? "EXAME DE ERGOSPIROMETRIA (LV1/LV2)"
@@ -372,8 +276,8 @@ public class WeeklyPlannerService {
         for (int i = 0; i < diasConfigurados.size(); i++) {
             DayOfWeek dia = diasConfigurados.get(i);
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
-            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
-            int cenarioDia = papelDia.cenario;
+            PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
+            int cenarioDia = determinarNivelPorEI();
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
 
@@ -408,7 +312,7 @@ public class WeeklyPlannerService {
 
         for (DayOfWeek dia : diasConfigurados) {
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
-            TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, TipoSessaoSemanal.BASE_CURTA);
+            PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
             int cenarioDia = papelDia.cenario;
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
 

@@ -41,6 +41,33 @@ public class PerformanceMetricsService {
     // ------------------------------------------------------------------
     // Tipos
     // ------------------------------------------------------------------
+    public enum TipoSessaoSemanal {
+        BASE_CURTA("Base Curta Aeróbica", 1, "Cenário 1 — Base/Aeróbico"),
+        INTENSIDADE_TIROS("Intensidade / Tiros", 2, "Cenário 2 — Anaeróbico/Tiros"),
+        BASE_LONGA("Base Longa (Longão)", 1, "Cenário 1 — Base/Aeróbico");
+
+        private final String descricao;
+        private final int cenario;
+        private final String rotuloCenario;
+
+        TipoSessaoSemanal(String descricao, int cenario, String rotuloCenario) {
+            this.descricao = descricao;
+            this.cenario = cenario;
+            this.rotuloCenario = rotuloCenario;
+        }
+
+        public String getDescricao() {
+            return descricao;
+        }
+
+        public int getCenario() {
+            return cenario;
+        }
+
+        public String getRotuloCenario() {
+            return rotuloCenario;
+        }
+    }
     public record HistoricoCenarios(
             List<ActivitySummaryEntity> tiros,
             List<ActivitySummaryEntity> cenario1,
@@ -175,34 +202,7 @@ public class PerformanceMetricsService {
         return dataIteracao.format(NEXT_WORKOUT_FORMATTER.withLocale(Locale.forLanguageTag("pt-BR")));
     }
 
-    public enum TipoSessaoSemanal {
-        BASE_CURTA("Base Curta Aeróbica", 1, "Cenário 1 — Base/Aeróbico"),
-        INTENSIDADE_TIROS("Intensidade / Tiros", 2, "Cenário 2 — Anaeróbico/Tiros"),
-        BASE_LONGA("Base Longa (Longão)", 1, "Cenário 1 — Base/Aeróbico");
-
-        private final String descricao;
-        private final int cenario;
-        private final String rotuloCenario;
-
-        TipoSessaoSemanal(String descricao, int cenario, String rotuloCenario) {
-            this.descricao = descricao;
-            this.cenario = cenario;
-            this.rotuloCenario = rotuloCenario;
-        }
-
-        public String getDescricao() {
-            return descricao;
-        }
-
-        public int getCenario() {
-            return cenario;
-        }
-
-        public String getRotuloCenario() {
-            return rotuloCenario;
-        }
-    }
-       public record SessionMetrics(
+           public record SessionMetrics(
             double distanciaKm,
             String paceMedio,
             double avgHr,
@@ -755,7 +755,7 @@ public class PerformanceMetricsService {
     }
 
     /** Recebe o objetivo já normalizado (ver calcularNivelPorEI). */
-    private double[] obterCortesNivel(String gender, String goal, int cenario) {
+    public double[] obterCortesNivel(String gender, String goal, int cenario) {
         boolean isFemale = "FEMALE".equalsIgnoreCase(gender);
 
         if (cenario == 2) {
@@ -784,6 +784,14 @@ public class PerformanceMetricsService {
             return new double[]{0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.04, 1.08, 1.11, 1.13, 1.15};
         }
         return new double[]{0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.14, 1.17, 1.20};
+    }
+    public int resolverCenarioDoDia(UserEntity user, DayOfWeek dia) {
+        if (dia == null) {
+            return 1;
+        }
+        Map<DayOfWeek, TipoSessaoSemanal> papeis = mapearPapeisDosDias(resolverDiasDeTreinoLista(user));
+        TipoSessaoSemanal papel = papeis.get(dia);
+        return (papel != null) ? papel.getCenario() : 1;
     }
 
     private String normalizarObjetivo(String goalCategory) {
