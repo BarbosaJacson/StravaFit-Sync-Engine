@@ -6,17 +6,17 @@
 ![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white)
 ![Hibernate](https://img.shields.io/badge/Hibernate-JPA-59666C?style=for-the-badge&logo=hibernate&logoColor=white)
 
-O **StravaFit** é uma API RESTful desenvolvida em Java e Spring Boot para centralizar, estruturar e sincronizar métricas de desempenho esportivo oriundas de plataformas de treino (como Garmin e Strava), facilitando a análise continuada de dados de saúde e integração com ecossistemas como o Google Fit.
-
----
+O **StravaFit Sync Engine** é uma API RESTful multiusuário desenvolvida em **Java 21** e **Spring Boot 3** para sincronizar automaticamente atividades do **Strava** (OAuth2 por atleta e Webhook), calcular métricas fisiológicas e zonas cardíacas (`FORMULA` ou `EXAM`), gerar análises pós-treino e prescrições semanais com **Gemini AI**, enviar notificações via **Telegram** e persistir dados em arquitetura híbrida (**MySQL** e **MongoDB**), com deploy no **Google Cloud Run**.
 
 ## 🎯 Problema e Solução
 
-Atletas e praticantes de corrida utilizam múltiplos ecossistemas para monitorar seus treinos (Garmin Connect, Strava, etc.). O **StravaFit** atua como uma camada intermediária (*staging & integration API*), normalizando e armazenando dados como:
-- Pace médio e fracionado
-- Zonas de Frequência Cardíaca (HR Zones)
-- VO2 Max e métricas fisiológicas
-- Distância, tempo total e elevação
+Atletas e corredores precisam transformar dados brutos de treino em decisões práticas de evolução e recuperação. O **StravaFit** centraliza e processa automaticamente cada atividade elegível (`Run`, `Walk` e `TrailRun`), isolando os dados por usuário (`user_id`) e integrando:
+
+- **Pace médio, fracionado e velocidade normalizada** (Polinômio de Minetti)
+- **Zonas de Frequência Cardíaca (Z1–Z5)** por fórmula (`Karvonen`) ou exame cardiopulmonar (`LV1` / `LV2` / `FC Máx`)
+- **Efficiency Index (EI), Pace Drift e VO₂ estimado** por sessão
+- **Contexto climático** via **Open-Meteo** e protocolos científicos/objetivos no **MongoDB**
+- **Análise pós-treino e planejamento semanal** com **Gemini AI** e entrega via **Telegram**
 
 Através desta estrutura, o projeto possibilita consultas performáticas e staging de dados limpos para futuras sincronizações automáticas.
 
@@ -24,67 +24,57 @@ Através desta estrutura, o projeto possibilita consultas performáticas e stagi
 
 ## 🛠️ Tecnologias e Ferramentas
 
-- **Linguagem:** Java 21
-- **Framework:** Spring Boot 3
-- **Persistência de Dados:** Spring Data JPA / Hibernate | Spring Data MongoDB
-- **Bancos de Dados:** MySQL & MongoDB
-- **Build & Dependências:** Maven
-- **Testes de API:** Postman / Insomnia
+- **Linguagem & Framework:** Java 21 | Spring Boot 3
+- **Segurança & Autenticação:** Spring Security | Google OAuth2 / OIDC | Strava OAuth2
+- **Persistência de Dados:** Spring Data JPA / Hibernate (MySQL) | Spring Data MongoDB (MongoDB)
+- **IA & Integrações:** Gemini API | Strava API & Webhook | Telegram Bot API | Open-Meteo API
+- **Infraestrutura & Build:** Maven | Docker | Google Cloud Run
+- **Frontend Estático:** HTML, CSS e JavaScript (`src/main/resources/static`)
 
 ---
 
 ## 🏗️ Arquitetura do Projeto
 
-O sistema foi desenhado seguindo a arquitetura em camadas tradicional do Spring Boot, garantindo isolamento de responsabilidades e facilidade de manutenção:
+O sistema segue uma arquitetura em camadas com isolamento multiusuário (`user_id`), orquestração assíncrona e integrações desacopladas:
 
+```text
 StravaFit-Sync-Engine/
-├── controller/     # Endpoints REST (HTTP requests/responses)
-├── service/        # Regras de negócio, cálculos de zonas e conversões
-├── repository/     # Interfaces JPA e MongoRepository para consultas
-├── model/          # Entidades de domínio (RunningActivity, HeartRateZone, etc.)
-└── dto/            # Data Transfer Objects para transporte limpo de dados
-
+├── src/main/java/jackson/stravafit/
+│   ├── client/       # Clientes HTTP externos (StravaClient, GeminiClient, TelegramClient)
+│   ├── config/       # Segurança OAuth2/OIDC e RestClient (SecurityConfig, RestClientConfig)
+│   ├── controller/   # Endpoints REST (/api/me, /api/goals, /api/strava, /api/sync, debug)
+│   ├── model/        # Entidades JPA e DTOs (UserEntity, ActivityEntity, UserGoalEntity, etc.)
+│   ├── repository/   # Interfaces JPA (MySQL) e consultas isoladas por userId
+│   └── service/      # Regras de negócio (SyncScheduler, ActivityService, PerformanceMetricsService,
+│                     # InsightService, WeeklyPlannerService, KnowledgeService, TrainingStyleService)
+└── src/main/resources/
+    └── static/       # Painel web inicial (index.html, css/, js/, images/)
 ---
 
 ## 📊 Principais Funcionalidades
 
-- [x] **Cadastro e Gestão de Corridas:** Endpoints para registrar treinos completos com distância, tempo e calorias.
-- [x] **Métricas Avançadas:** Armazenamento detalhado de batimentos médios/máximos, pace e zonas de FC.
-- [x] **Modelagem Híbrida de Dados:** Estrutura relacional (MySQL) para dados estruturados e documental (MongoDB) para logs/métricas flexíveis.
-- [ ] **Sincronização com Google Fit API:** *(Em desenvolvimento)*
-- [ ] **Dashboard de Métricas Semanais/Mensais:** *(Em desenvolvimento)*
+- [x] **Autenticação e Multiusuário:** Login via Google OAuth2 / OIDC (`SecurityConfig`, `GoogleOAuthUserService`) com isolamento de dados por `user_id`.
+- [x] **Integração Strava por Atleta:** Conexão OAuth2 individual, renovação de tokens e sincronização automática via Webhook e agendador (`SyncScheduler`, `UserSyncProcessor`).
+- [x] **Métricas Fisiológicas e Zonas de FC:** Cálculo por fórmula (`Karvonen` / `FORMULA`) ou exame (`LV1`, `LV2`, `FC Máx` / `EXAM`), *Efficiency Index*, *Pace Drift* e filtragem de modalidades (`Run`, `Walk`, `TrailRun`).
+- [x] **Modelagem Híbrida de Dados:** MySQL via JPA/Hibernate para entidades e histórico relacional; MongoDB para base científica/estilos de treino.
+- [x] **IA e Notificações:** Geração de insights pós-treino e planejamento semanal com **Gemini AI**, contexto climático via **Open-Meteo** e envio via **Telegram**.
+- [x] **Objetivos e Frequência Semanal:** Gestão de objetivos (`ROUTINE_CONSISTENCY`, `CARDIO_LONGEVITY`, `HIGH_PERFORMANCE`), frequência semanal e dias de treino.
+- [ ] **Dashboard Web Completo:** Base estática inicial em `src/main/resources/static`; evolução visual em andamento.
 
 ---
 
-## 🚀 Como Executar o Projeto Localmente
+## 🚀 Como Executar
 
 ### Pré-requisitos
-- JDK 21 instalado
-- MySQL e MongoDB ativos na máquina
-- Maven instalado (ou wrapper do projeto)
+- **JDK 21** e **Maven** (ou wrapper `./mvnw`)
+- **MySQL** e **MongoDB** acessíveis (locais ou gerenciados)
+- Credenciais configuradas via variáveis de ambiente (Google OAuth2, Strava, Gemini, Telegram, bancos)
 
-### Passos
+### Execução Local
 1. **Clonar o repositório:**
-   git clone https://github.com/BarbosaJacson/StravaFit-Sync-Engine.git
+   ```bash
+   git clone [https://github.com/BarbosaJacson/StravaFit-Sync-Engine.git](https://github.com/BarbosaJacson/StravaFit-Sync-Engine.git)
    cd StravaFit-Sync-Engine
-
-2. **Configurar os Bancos de Dados:**
-   Ajuste as credenciais no arquivo `src/main/resources/application.properties`:
-
-   # Configuração MySQL
-   spring.datasource.url=jdbc:mysql://localhost:3306/stravafit_db?createDatabaseIfNotExist=true
-   spring.datasource.username=SEU_USUARIO
-   spring.datasource.password=SUA_SENHA
-   spring.jpa.hibernate.ddl-auto=update
-
-   # Configuração MongoDB
-   spring.data.mongodb.uri=mongodb://localhost:27017/stravafit_db
-
-3. **Executar a aplicação:**
-   mvn spring-boot:run
-
-   A API estará rodando em `http://localhost:8080`.
-
 ---
 
 👨‍💻 **Desenvolvido por Jacson Barbosa**  
