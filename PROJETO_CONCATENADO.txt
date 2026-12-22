@@ -2025,6 +2025,7 @@ public class UserEventEntity {
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
     }
+
 }
 
 
@@ -3307,9 +3308,26 @@ public class InsightService {
         sb.append("5.0 - ðŸ½ï¸ NUTRIÃ‡ÃƒO / DESCANSO ðŸ’¤\n");
         sb.append("[Prescreva a estratÃ©gia detalhada de alimentaÃ§Ã£o prÃ©/pÃ³s treino e janelas de repouso conforme as diretrizes do MongoDB para o tipo de treino realizado HOJE. Se foi Z2 use 'light_moderated_days', se foi Tiros use 'high_intensity_days']\n\n");
 
-        // Em InsightService.java (no mÃ©todo buildProfessionalPrompt):
+
         sb.append("6.0 - ðŸ“… PRESCRIÃ‡ÃƒO STRAFIT PREDICT:\n\n");
         sb.append("PRÃ“XIMO TREINO: ").append(proximoTreinoData.toUpperCase()).append("\n\n");
+
+        sb.append("--- RESUMO EXECUTIVO PARA LEITURA RÃPIDA (OPCIONAL / FRONTEND) ---\n");
+        sb.append("ApÃ³s concluir todas as seÃ§Ãµes (1.0 a 6.0) e antes do XML, gere o bloco abaixo em TEXTO PURO (mÃ¡ximo de 2 a 3 linhas por item), resumindo APENAS o que vocÃª escreveu na anÃ¡lise detalhada:\n");
+        sb.append("<user_summary>\n");
+        sb.append("1.0 CUMPRIMENTO: [Resumo em atÃ© 2 linhas do status e principal motivo para ").append(nomeAtletaReal).append(".]\n");
+        sb.append("2.0 - ðŸ‘¨â€âš•ï¸ DIAGNÃ“STICO TÃ‰CNICO FISIOLÃ“GICO: [Resumo em atÃ© 3 linhas o desempenho metabÃ³lico correlacionando com o EfficiencyIndex]");
+        sb.append("3.0 RITMO, FC E CLIMA: [Resumo em atÃ© 3 linhas do comportamento cardÃ­aco, estabilidade e impacto de clima/altimetria.]\n");
+        sb.append("âœ… '4.0 - ðŸŽ¯ CONCLUSÃƒO E PRÃ“XIMO PASSO\n");
+        sb.append("5.0 NUTRIÃ‡ÃƒO E DESCANSO: [Resumo em atÃ© 2 linhas da estratÃ©gia prÃ©/pÃ³s e janela de recuperaÃ§Ã£o.]\n");
+        sb.append("</user_summary>\n");
+
+        sb.append("LIMITES DO RESUMO:\n");
+        sb.append("- MÃ¡ximo de 2 a 3 frases curtas por tÃ³pico.\n");
+        sb.append("- Preserve os termos: Efficiency Index (EI), Pace, FC e altimetria (quando disponÃ­veis).\n");
+        sb.append("- NÃ£o invente nem recalcule indicadores ausentes.\n");
+        sb.append("- Tom de treinador humano direto, sem repetir conclusÃµes literais do relatÃ³rio.\n");
+
 
         if (proximaPrescricao != null) {
             sb.append("TIPO DE ESTÃMULO: ").append(proximaPrescricao.getType()).append("\n\n");
@@ -4789,6 +4807,7 @@ public class UserGoalService {
             linkedEvent.setUser(user);
             linkedEvent.setEventName(eventName.trim());
             linkedEvent.setEventDate(eventDate);
+            linkedEvent.setTargetDistanceKm(0.0);
             linkedEvent = userEventRepository.save(linkedEvent);
         }
         UserGoalEntity newGoal = new UserGoalEntity();
@@ -5102,7 +5121,6 @@ public class WeeklyPlannerService {
     private final UserGoalRepository userGoalRepository;
     private final UserGoalService userGoalService;
     private final PerformanceMetricsService performanceMetricsService;
-    private  final Gender gender;
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
     public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
@@ -5342,12 +5360,12 @@ public class WeeklyPlannerService {
             DayOfWeek dia = diasConfigurados.get(i);
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
             PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
-            int cenarioDia = determinarNivelPorEI();
+            int cenarioDia = papelDia.getCenario();
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
 
             sb.append((i + 1)).append(". ").append(dia).append(" (").append(dataDia).append(") â€” ")
-                    .append(papelDia.descricao)
+                    .append(papelDia.getDescricao())
                     .append(" | CenÃ¡rio: ").append(cenarioDia)
                     .append(" | NÃ­vel Calculado: ").append(nivelDia)
                     .append(String.format(" | MÃ©dia EI do Dia (atÃ© 5 treinos): %.3f\n", mediaDia));
@@ -5378,7 +5396,7 @@ public class WeeklyPlannerService {
         for (DayOfWeek dia : diasConfigurados) {
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
             PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
-            int cenarioDia = papelDia.cenario;
+            int cenarioDia = papelDia.getCenario();
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
 
             sb.append("  <prescription>\n");

@@ -46,10 +46,10 @@ public class UserSyncProcessor {
     @Async
     public void processarSincronizacaoAssincrona(UserEntity user) {
         log.info("[ASYNC-WORKER] Iniciando sincronização em background para o usuário: {}", user.getName());
-        sincronizarUsuario(user);
+        sincronizarUsuario(user, true);
     }
 
-    private void sincronizarUsuario(UserEntity user) {
+    private void sincronizarUsuario(UserEntity user, boolean podeRenovar) {
         try {
             ActivityService.ActivityPageResponse response =
                     activityService.getActivitiesWithHeartRate(user.getStravaAccessToken(), 1);
@@ -110,12 +110,12 @@ public class UserSyncProcessor {
         } catch (HttpClientErrorException.Unauthorized e) {
             // Tenta renovar apenas na memória e repete o processo
             if (renovarTokenEmMemoria(user)) {
-                sincronizarUsuario(user);
+                sincronizarUsuario(user, false);
             } else {
                 log.error("ERRO CRÍTICO: Falha na renovação do token para {}. Sincronização abortada.", user.getName());
             }
         } catch (Exception e) {
-            log.error("ERRO NA SINCRONIZAÇÃO de {}: {}", user.getName(), e.getMessage());
+            log.error("ERRO NA SINCRONIZAÇÃO de {}: {}", user.getName(), e.getMessage(), e);
         }
     }
 
@@ -140,7 +140,7 @@ public class UserSyncProcessor {
             List<StravaActivity.MinuteAnalysis> minuteAnalysis =
                     activityService.aggregateStreamsByMinute(streams, null, hrZoneSource, lv1, lv2, hrMax, hrResting);
 
-            String insight = insightService.getActivityInsight(activity, minuteAnalysis);
+            String insight = insightService.getActivityInsight(user, activity, minuteAnalysis);
 
             String zonaDominante = activityService.calculateDominantZoneSummary(
                     activityService.getHeartRateStream(streams), hrZoneSource, lv1, lv2, hrMax, hrResting);
@@ -187,6 +187,7 @@ public class UserSyncProcessor {
                 user.setStravaRefreshToken(novoToken.getRefreshToken());
             }
             user.setStravaTokenExpiresAt(novoToken.getExpiresAt());
+            userRepository.save(user);
 
             log.info("[MEMÓRIA] Token Strava renovado apenas em memória para {}.", user.getName());
             return true;

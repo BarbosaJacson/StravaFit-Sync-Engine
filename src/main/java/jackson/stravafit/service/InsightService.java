@@ -87,8 +87,7 @@ public class InsightService {
                         .orElseThrow(() -> new IllegalStateException(
                                 "Atleta principal (ID 1) não cadastrado no MySQL.")));
     }
-    public String getActivityInsight(StravaActivity activity, List<StravaActivity.MinuteAnalysis> analysis) {
-        UserEntity user = resolverUsuario(activity);
+    public String getActivityInsight(UserEntity user, StravaActivity activity, List<StravaActivity.MinuteAnalysis> analysis) {
         String climaHeader = performanceMetricsService.obterClimaSessao(activity).header();
         return generateInsight(user, activity, analysis, climaHeader);
     }
@@ -476,9 +475,26 @@ public class InsightService {
         sb.append("5.0 - 🍽️ NUTRIÇÃO / DESCANSO 💤\n");
         sb.append("[Prescreva a estratégia detalhada de alimentação pré/pós treino e janelas de repouso conforme as diretrizes do MongoDB para o tipo de treino realizado HOJE. Se foi Z2 use 'light_moderated_days', se foi Tiros use 'high_intensity_days']\n\n");
 
-        // Em InsightService.java (no método buildProfessionalPrompt):
+
         sb.append("6.0 - 📅 PRESCRIÇÃO STRAFIT PREDICT:\n\n");
         sb.append("PRÓXIMO TREINO: ").append(proximoTreinoData.toUpperCase()).append("\n\n");
+
+        sb.append("--- RESUMO EXECUTIVO PARA LEITURA RÁPIDA (OPCIONAL / FRONTEND) ---\n");
+        sb.append("Após concluir todas as seções (1.0 a 6.0) e antes do XML, gere o bloco abaixo em TEXTO PURO (máximo de 2 a 3 linhas por item), resumindo APENAS o que você escreveu na análise detalhada:\n");
+        sb.append("<user_summary>\n");
+        sb.append("1.0 CUMPRIMENTO: [Resumo em até 2 linhas do status e principal motivo para ").append(nomeAtletaReal).append(".]\n");
+        sb.append("2.0 - 👨‍⚕️ DIAGNÓSTICO TÉCNICO FISIOLÓGICO: [Resumo em até 3 linhas o desempenho metabólico correlacionando com o EfficiencyIndex]");
+        sb.append("3.0 RITMO, FC E CLIMA: [Resumo em até 3 linhas do comportamento cardíaco, estabilidade e impacto de clima/altimetria.]\n");
+        sb.append("✅ '4.0 - 🎯 CONCLUSÃO E PRÓXIMO PASSO\n");
+        sb.append("5.0 NUTRIÇÃO E DESCANSO: [Resumo em até 2 linhas da estratégia pré/pós e janela de recuperação.]\n");
+        sb.append("</user_summary>\n");
+
+        sb.append("LIMITES DO RESUMO:\n");
+        sb.append("- Máximo de 2 a 3 frases curtas por tópico.\n");
+        sb.append("- Preserve os termos: Efficiency Index (EI), Pace, FC e altimetria (quando disponíveis).\n");
+        sb.append("- Não invente nem recalcule indicadores ausentes.\n");
+        sb.append("- Tom de treinador humano direto, sem repetir conclusões literais do relatório.\n");
+
 
         if (proximaPrescricao != null) {
             sb.append("TIPO DE ESTÍMULO: ").append(proximaPrescricao.getType()).append("\n\n");
