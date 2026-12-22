@@ -44,6 +44,7 @@ public class UserGoalService {
             linkedEvent.setUser(user);
             linkedEvent.setEventName(eventName.trim());
             linkedEvent.setEventDate(eventDate);
+            linkedEvent.setTargetDistanceKm(0.0);
             linkedEvent = userEventRepository.save(linkedEvent);
         }
         UserGoalEntity newGoal = new UserGoalEntity();

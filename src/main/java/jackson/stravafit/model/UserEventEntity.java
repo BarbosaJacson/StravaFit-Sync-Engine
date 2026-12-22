@@ -90,4 +90,5 @@ public class UserEventEntity {
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
     }
+
 }

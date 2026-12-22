@@ -37,7 +37,6 @@ public class WeeklyPlannerService {
     private final UserGoalRepository userGoalRepository;
     private final UserGoalService userGoalService;
     private final PerformanceMetricsService performanceMetricsService;
-    private  final Gender gender;
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
 
     public record SolicitacaoPlanejamentoResult(boolean permitido, String mensagem) {}
@@ -277,12 +276,12 @@ public class WeeklyPlannerService {
             DayOfWeek dia = diasConfigurados.get(i);
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
             PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
-            int cenarioDia = determinarNivelPorEI();
+            int cenarioDia = papelDia.getCenario();
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
             double mediaDia = mediasEIPorDia.getOrDefault(dia, 1.00);
 
             sb.append((i + 1)).append(". ").append(dia).append(" (").append(dataDia).append(") — ")
-                    .append(papelDia.descricao)
+                    .append(papelDia.getDescricao())
                     .append(" | Cenário: ").append(cenarioDia)
                     .append(" | Nível Calculado: ").append(nivelDia)
                     .append(String.format(" | Média EI do Dia (até 5 treinos): %.3f\n", mediaDia));
@@ -313,7 +312,7 @@ public class WeeklyPlannerService {
         for (DayOfWeek dia : diasConfigurados) {
             LocalDate dataDia = inicioSemanaAlvo.with(dia);
             PerformanceMetricsService.TipoSessaoSemanal papelDia = papeisPorDia.getOrDefault(dia, PerformanceMetricsService.TipoSessaoSemanal.BASE_CURTA);
-            int cenarioDia = papelDia.cenario;
+            int cenarioDia = papelDia.getCenario();
             int nivelDia = niveisPorDia.getOrDefault(dia, 1);
 
             sb.append("  <prescription>\n");
