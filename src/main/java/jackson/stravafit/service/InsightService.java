@@ -1,6 +1,7 @@
 package jackson.stravafit.service;
 
 import jackson.stravafit.client.GeminiClient;
+import jackson.stravafit.llm.*;
 import jackson.stravafit.model.*;
 import jackson.stravafit.repository.*;
 import lombok.RequiredArgsConstructor;
@@ -10,10 +11,6 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import jackson.stravafit.llm.InsightContext;
-import jackson.stravafit.llm.InsightPromptBuilder;
-import jackson.stravafit.llm.LlmResponse;
-import jackson.stravafit.llm.WorkoutHighlightDetector;
 import org.springframework.beans.factory.annotation.Value;
 
 import java.time.DayOfWeek;
@@ -53,7 +50,7 @@ public class InsightService {
     private final InsightPromptBuilder insightPromptBuilder;
     private final WorkoutHighlightDetector highlightDetector;
     private final boolean insightV2Enabled;
-
+    private final InsightMessageFormatter messageFormatter;
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
     private static final DateTimeFormatter BRAZIL_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
@@ -71,7 +68,8 @@ public class InsightService {
                           UserGoalRepository userGoalRepository,
                           UserGoalService userGoalService, PerformanceMetricsService performanceMetricsService, InsightPromptBuilder insightPromptBuilder,
                           WorkoutHighlightDetector highlightDetector,
-                          @Value("${llm.insight.v2.enabled:false}") boolean insightV2Enabled) {
+                          @Value("${llm.insight.v2.enabled:false}") boolean insightV2Enabled,
+                          InsightMessageFormatter messageFormatter) {
         this.geminiClient = geminiClient;
         this.activityRepository = activityRepository;
         this.workoutPrescriptionRepository = workoutPrescriptionRepository;
@@ -86,6 +84,7 @@ public class InsightService {
         this.insightPromptBuilder = insightPromptBuilder;
         this.highlightDetector = highlightDetector;
         this.insightV2Enabled = insightV2Enabled;
+        this.messageFormatter = messageFormatter;
     }
 
     public record ClassificacaoResultado(String tipoEstimulo, int janelasInstaveis) {
@@ -192,7 +191,7 @@ public class InsightService {
                     tipoEstimuloReal, ehTiro,
                     mediaEficienciaTiros, mediaEficienciaZ2Curto, mediaEficienciaZ2Longo,
                     historicoPerformanceGlobal, climaHeader, proximoTreinoData,
-                    cenarioDetectado, nivelDetectado);
+                    cenarioDetectado, nivelDetectado, name);
         }
 
         // 10. Passamos o prompt estruturado com todas as variáveis instanciadas e o 'user'
@@ -231,7 +230,7 @@ public class InsightService {
                                      double mediaEficienciaTiros, double mediaEficienciaZ2Curto,
                                      double mediaEficienciaZ2Longo, String historicoPerformanceGlobal,
                                      String climaHeader, String proximoTreinoData,
-                                     int cenarioDetectado, int nivelDetectado) {
+                                     int cenarioDetectado, int nivelDetectado, String nomeAtividade) {
 
         double eiHistorico = ehTiro ? mediaEficienciaTiros
                 : (metrics.duracaoMin() >= 90 ? mediaEficienciaZ2Longo : mediaEficienciaZ2Curto);
@@ -276,7 +275,21 @@ public class InsightService {
 
         self.persistirDadosTecnicos(activityId, user.getId(), activityDate, metrics,
                 response.text(), response.text(), tipoEstimuloReal, cenarioDetectado, nivelDetectado);
-        return sanitizeOutput(response.text());
+        String mensagem = messageFormatter.format(new InsightMessageFormatter.MessageData(
+                nomeAtividade,
+                activityDate.format(BRAZIL_FORMATTER),
+                climaHeader,
+                metrics.distanciaKm(),
+                metrics.duracaoMin(),
+                metrics.paceMedio(),
+                metrics.avgHr(),
+                metrics.maxHr(),
+                metrics.zonaDominante(),
+                metrics.efficiencyIndex(),
+                tipoEstimuloReal
+        ), response.text());
+        return sanitizeOutput(mensagem);
+
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
