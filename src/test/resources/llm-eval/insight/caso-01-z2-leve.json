@@ -2,24 +2,24 @@
   "id": "caso-01-z2-leve",
   "descricao": "Treino leve em Zona 2, dia comum",
   "fatosCalculadosPeloJava": {
-    "distanciaKm": 0.0,
-    "paceMedio": "",
-    "duracaoMin": 0,
-    "fcMedia": 0,
-    "fcMaxima": 0,
-    "zonaDominante": "",
-    "efficiencyIndex": 0.0,
-    "classificacaoEstimulo": "",
-    "clima": ""
+    "distanciaKm": 5.0,
+    "paceMedio": "7:12/km",
+    "duracaoMin": 36,
+    "fcMedia": 127,
+    "fcMaxima": 135,
+    "zonaDominante": "Z2",
+    "efficiencyIndex": 1.125,
+    "classificacaoEstimulo": "Eficiência Boa / Base aeróbica (Zona 2)",
+    "clima": "Alta umidade com estresse térmico e altimetria"
   },
-  "saidaAtualDoLlm": "cole aqui o texto que o Telegram te enviou",
+  "saidaAtualDoLlm": " água e eletrólitos para repor o suor perdido na alta umidade. No pós-treino, priorize uma refeição leve e equilibrada com boa fonte de proteínas magras e carboidratos de baixo a moderado índice glicêmico para iniciar a ressíntese de glicogênio, garantindo que o descanso até o próximo estímulo seja totalmente aproveitado pelo organismo.\n\n6.0 - 📅 PRESCRIÇÃO STRAFIT PREDICT:\n\nPRÓXIMO TREINO: SÁBADO\n\n<user_summary>\n1.0 CUMPRIMENTO: Treino CUMPRIDO com perfeição por Atleta, mantendo a disciplina na Zona 2 planejada.\n2.0 - 👨‍⚕️ DIAGNÓSTICO TÉCNICO FISIOLÓGICO: Com um Efficiency Index de 1,125 (Eficiência Boa), Atleta ativou vias de beta-oxidação e biogênese mitocondrial (PGC-1alpha), preservando glicogênio.\n3.0 RITMO, FC E CLIMA: Excelente estabilidade cardíaca e controle de pace, superando o estresse térmico da alta umidade e da altimetria com ótimo custo por batimento.\n4.0 - 🎯 CONCLUSÃO E PRÓXIMO PASSO: Sessão ideal para consolidar a base aeróbica e preparar o corpo para o próximo longão com muita consistência.\n5.0 NUTRIÇÃO E DESCANSO: Hidratação com eletrólitos e refeição pós-treino equilibrada com proteínas e carboidratos para otimizar a recuperação aeróbica.\n</user_summary>",
   "avaliacao": {
-    "personalizacao": null,
-    "naoRepeticao": null,
-    "fidelidade": null,
-    "humanizacao": null,
-    "utilidade": null,
-    "total": null
+    "personalizacao": 1,
+    "naoRepeticao": 0,
+    "fidelidade": 1,
+    "humanizacao": 1,
+    "utilidade": 1,
+    "total": 4
   },
-  "observacoes": "o que soou robótico ou repetido nesta análise?"
+  "observacoes": "Trecho principal truncado no início e sem métricas numéricas de distância, pace, duração ou FC. Repetição direta entre corpo e bloco user_summary. Nome completo repetido de forma mecânica. Tags XML e jargão fisiológico soam artificiais no Telegram. Prescrição sem detalhes do próximo treino."
 }
