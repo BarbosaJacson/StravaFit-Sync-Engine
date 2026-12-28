@@ -23,6 +23,7 @@ class InsightPromptBuilderTest {
         InsightContext context = new InsightContext(
                 "Atleta",
                 "Longão mais longo do ciclo",
+                "Foco de teste",
                 "14,5 km em 96 min, FC média 134 bpm, Zona 2 predominante",
                 "Eficiência média dos últimos 10 treinos: 1,142",
                 "Meia maratona",
@@ -45,6 +46,7 @@ class InsightPromptBuilderTest {
         InsightContext context = new InsightContext(
                 "Atleta",
                 null,
+                null,
                 "5,0 km em 36 min, FC média 127 bpm",
                 "   ",
                 null,
@@ -64,7 +66,7 @@ class InsightPromptBuilderTest {
     @Test
     void systemInstructionNuncaSeMisturaComDados() {
         InsightContext context = new InsightContext(
-                "Atleta", null, "5,0 km em 36 min", null, null, null, null
+                "Atleta", null, null,"5,0 km em 36 min", null, null, null, null
         );
 
         LlmRequest request = builder.build(context);
@@ -76,7 +78,7 @@ class InsightPromptBuilderTest {
     @Test
     void carregaVersaoEParametrosDeGeracao() {
         InsightContext context = new InsightContext(
-                "Atleta", null, "5,0 km em 36 min", null, null, null, null
+                "Atleta", null, null, "5,0 km em 36 min", null, null, null, null
         );
 
         LlmRequest request = builder.build(context);

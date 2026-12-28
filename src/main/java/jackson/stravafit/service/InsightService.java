@@ -51,6 +51,7 @@ public class InsightService {
     private final WorkoutHighlightDetector highlightDetector;
     private final boolean insightV2Enabled;
     private final InsightMessageFormatter messageFormatter;
+    private final WorkoutAnalysisFocus analysisFocus;
 
     private static final ZoneId ZONE_SP = ZoneId.of("America/Sao_Paulo");
     private static final DateTimeFormatter BRAZIL_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
@@ -69,7 +70,8 @@ public class InsightService {
                           UserGoalService userGoalService, PerformanceMetricsService performanceMetricsService, InsightPromptBuilder insightPromptBuilder,
                           WorkoutHighlightDetector highlightDetector,
                           @Value("${llm.insight.v2.enabled:false}") boolean insightV2Enabled,
-                          InsightMessageFormatter messageFormatter) {
+                          InsightMessageFormatter messageFormatter,
+                          WorkoutAnalysisFocus analysisFocus) {
         this.geminiClient = geminiClient;
         this.activityRepository = activityRepository;
         this.workoutPrescriptionRepository = workoutPrescriptionRepository;
@@ -85,6 +87,7 @@ public class InsightService {
         this.highlightDetector = highlightDetector;
         this.insightV2Enabled = insightV2Enabled;
         this.messageFormatter = messageFormatter;
+        this.analysisFocus = analysisFocus;
     }
 
     public record ClassificacaoResultado(String tipoEstimulo, int janelasInstaveis) {
@@ -191,7 +194,7 @@ public class InsightService {
                     tipoEstimuloReal, ehTiro,
                     mediaEficienciaTiros, mediaEficienciaZ2Curto, mediaEficienciaZ2Longo,
                     historicoPerformanceGlobal, climaHeader, proximoTreinoData,
-                    cenarioDetectado, nivelDetectado, name);
+                    cenarioDetectado, nivelDetectado, name, analysisFocus);
         }
 
         // 10. Passamos o prompt estruturado com todas as variáveis instanciadas e o 'user'
@@ -230,7 +233,7 @@ public class InsightService {
                                      double mediaEficienciaTiros, double mediaEficienciaZ2Curto,
                                      double mediaEficienciaZ2Longo, String historicoPerformanceGlobal,
                                      String climaHeader, String proximoTreinoData,
-                                     int cenarioDetectado, int nivelDetectado, String nomeAtividade) {
+                                     int cenarioDetectado, int nivelDetectado, String nomeAtividade, WorkoutAnalysisFocus analysisFocus) {
 
         double eiHistorico = ehTiro ? mediaEficienciaTiros
                 : (metrics.duracaoMin() >= 90 ? mediaEficienciaZ2Longo : mediaEficienciaZ2Curto);
@@ -261,6 +264,7 @@ public class InsightService {
         InsightContext context = new InsightContext(
                 primeiroNome,
                 destaque,
+                analysisFocus.focusFor(tipoEstimuloReal, metrics.zonaDominante(), metrics.duracaoMin()),
                 fatos,
                 historicoPerformanceGlobal,
                 user.getTargetObjective(),

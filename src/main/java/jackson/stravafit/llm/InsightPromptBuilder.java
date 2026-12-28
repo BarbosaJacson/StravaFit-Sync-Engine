@@ -32,6 +32,7 @@ public class InsightPromptBuilder {
         StringBuilder content = new StringBuilder();
         appendSection(content, "atleta", context.primeiroNome());
         appendSection(content, "destaque_do_dia", context.destaqueDoDia());
+        appendSection(content, "foco_da_analise", context.focoAnalise());
         appendSection(content, "fatos_do_treino", context.fatosDoTreino());
         appendSection(content, "historico", context.resumoHistorico());
         appendSection(content, "objetivo", context.objetivo());

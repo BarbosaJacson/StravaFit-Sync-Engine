@@ -21,7 +21,7 @@ class InsightMessageFormatterTest {
         String message = formatter.format(data, "Bom trabalho na manutenção de hoje.");
 
         assertTrue(message.startsWith("NOVO TREINO ANALISADO: Morning Run"));
-        assertTrue(message.contains("28/12/2026 05:46"));
+        assertTrue(message.startsWith("28/12/2026 05:46"));
         assertTrue(message.contains("12,0 km | 89 min"));
         assertTrue(message.contains("FC média 129 bpm"));
         assertTrue(message.contains("Bom trabalho na manutenção de hoje."));

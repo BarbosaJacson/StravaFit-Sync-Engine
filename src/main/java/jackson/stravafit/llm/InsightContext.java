@@ -8,6 +8,7 @@ package jackson.stravafit.llm;
 public record InsightContext(
         String primeiroNome,
         String destaqueDoDia,
+        String focoAnalise,
         String fatosDoTreino,
         String resumoHistorico,
         String objetivo,
