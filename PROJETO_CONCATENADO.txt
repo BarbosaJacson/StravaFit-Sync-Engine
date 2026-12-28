@@ -2338,6 +2338,7 @@ ARQUIVO: C:\Users\Jackson\IdeaProjects\StravaFit-Sync-Engine\src\main\java\jacks
 package jackson.stravafit.repository;
 
 import jackson.stravafit.model.UserGoalEntity;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -2345,6 +2346,7 @@ import java.util.Optional;
 
 public interface UserGoalRepository extends JpaRepository<UserGoalEntity, Long> {
 
+    @EntityGraph(attributePaths = "event")
     Optional<UserGoalEntity> findFirstByUserIdAndActiveTrueOrderByCreatedAtDesc(Long userId);
 
     List<UserGoalEntity> findByUserIdOrderByCreatedAtDesc(Long userId);
@@ -2919,8 +2921,7 @@ public class InsightService {
                         .orElseThrow(() -> new IllegalStateException(
                                 "Atleta principal (ID 1) nÃ£o cadastrado no MySQL.")));
     }
-    public String getActivityInsight(StravaActivity activity, List<StravaActivity.MinuteAnalysis> analysis) {
-        UserEntity user = resolverUsuario(activity);
+    public String getActivityInsight(UserEntity user, StravaActivity activity, List<StravaActivity.MinuteAnalysis> analysis) {
         String climaHeader = performanceMetricsService.obterClimaSessao(activity).header();
         return generateInsight(user, activity, analysis, climaHeader);
     }
@@ -4900,10 +4901,10 @@ public class UserSyncProcessor {
     @Async
     public void processarSincronizacaoAssincrona(UserEntity user) {
         log.info("[ASYNC-WORKER] Iniciando sincronizaÃ§Ã£o em background para o usuÃ¡rio: {}", user.getName());
-        sincronizarUsuario(user);
+        sincronizarUsuario(user, true);
     }
 
-    private void sincronizarUsuario(UserEntity user) {
+    private void sincronizarUsuario(UserEntity user, boolean podeRenovar) {
         try {
             ActivityService.ActivityPageResponse response =
                     activityService.getActivitiesWithHeartRate(user.getStravaAccessToken(), 1);
@@ -4964,12 +4965,12 @@ public class UserSyncProcessor {
         } catch (HttpClientErrorException.Unauthorized e) {
             // Tenta renovar apenas na memÃ³ria e repete o processo
             if (renovarTokenEmMemoria(user)) {
-                sincronizarUsuario(user);
+                sincronizarUsuario(user, false);
             } else {
                 log.error("ERRO CRÃTICO: Falha na renovaÃ§Ã£o do token para {}. SincronizaÃ§Ã£o abortada.", user.getName());
             }
         } catch (Exception e) {
-            log.error("ERRO NA SINCRONIZAÃ‡ÃƒO de {}: {}", user.getName(), e.getMessage());
+            log.error("ERRO NA SINCRONIZAÃ‡ÃƒO de {}: {}", user.getName(), e.getMessage(), e);
         }
     }
 
@@ -4994,7 +4995,7 @@ public class UserSyncProcessor {
             List<StravaActivity.MinuteAnalysis> minuteAnalysis =
                     activityService.aggregateStreamsByMinute(streams, null, hrZoneSource, lv1, lv2, hrMax, hrResting);
 
-            String insight = insightService.getActivityInsight(activity, minuteAnalysis);
+            String insight = insightService.getActivityInsight(user, activity, minuteAnalysis);
 
             String zonaDominante = activityService.calculateDominantZoneSummary(
                     activityService.getHeartRateStream(streams), hrZoneSource, lv1, lv2, hrMax, hrResting);
@@ -5041,6 +5042,7 @@ public class UserSyncProcessor {
                 user.setStravaRefreshToken(novoToken.getRefreshToken());
             }
             user.setStravaTokenExpiresAt(novoToken.getExpiresAt());
+            userRepository.save(user);
 
             log.info("[MEMÃ“RIA] Token Strava renovado apenas em memÃ³ria para {}.", user.getName());
             return true;

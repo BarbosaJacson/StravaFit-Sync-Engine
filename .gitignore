@@ -6,5 +6,6 @@ target/
 *.iml
 
 # Arquivos de Configuração Sensíveis (Segredos)
+src/test/resources/llm-eval/private/
 *.toml
 .env

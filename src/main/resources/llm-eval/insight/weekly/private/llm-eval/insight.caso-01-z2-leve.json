@@ -1,0 +1,25 @@
+{
+  "id": "caso-01-z2-leve",
+  "descricao": "Treino leve em Zona 2, dia comum",
+  "fatosCalculadosPeloJava": {
+    "distanciaKm": 0.0,
+    "paceMedio": "",
+    "duracaoMin": 0,
+    "fcMedia": 0,
+    "fcMaxima": 0,
+    "zonaDominante": "",
+    "efficiencyIndex": 0.0,
+    "classificacaoEstimulo": "",
+    "clima": ""
+  },
+  "saidaAtualDoLlm": "cole aqui o texto que o Telegram te enviou",
+  "avaliacao": {
+    "personalizacao": null,
+    "naoRepeticao": null,
+    "fidelidade": null,
+    "humanizacao": null,
+    "utilidade": null,
+    "total": null
+  },
+  "observacoes": "o que soou robótico ou repetido nesta análise?"
+}
